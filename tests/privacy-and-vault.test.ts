@@ -168,3 +168,24 @@ test('extract: applyDecisionDetailed enforces restricted skip and privatePaths f
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('privacy: matchPathPattern on win32 is case-insensitive, slash-agnostic, and drive-agnostic for drive-less patterns', () => {
+  const win = 'win32' as const
+  const pattern = 'C:\\Users\\Alan\\Documents\\G7\\**'
+  assert.equal(matchPathPattern('C:\\Users\\Alan\\Documents\\G7\\proj', pattern, win), true)
+  // drive letter / directory case differences must still hit (a miss would fail open)
+  assert.equal(matchPathPattern('c:\\users\\alan\\documents\\g7\\proj', pattern, win), true)
+  assert.equal(matchPathPattern('C:/Users/Alan/Documents/G7', pattern, win), true)
+  // sibling with the same prefix and other drives stay outside
+  assert.equal(matchPathPattern('C:\\Users\\Alan\\Documents\\G7-other', pattern, win), false)
+  assert.equal(matchPathPattern('D:\\Users\\Alan\\Documents\\G7\\proj', pattern, win), false)
+  // exact (non-glob) pattern
+  assert.equal(matchPathPattern('c:\\work\\G7', 'C:\\Work\\g7', win), true)
+  // drive-less pattern matches on any drive
+  assert.equal(matchPathPattern('D:\\work\\G7\\x', '/work/G7/**', win), true)
+  assert.equal(matchPathPattern('C:\\work\\g7', '/work/G7/**', win), true)
+  assert.equal(matchPathPattern('D:\\work\\G7-other', '/work/G7/**', win), false)
+  // POSIX stays case-sensitive
+  assert.equal(matchPathPattern('/work/g7/x', '/work/G7/**', 'linux'), false)
+  assert.equal(matchPathPattern('/work/G7/x', '/work/G7/**', 'darwin'), true)
+})

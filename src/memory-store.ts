@@ -14,6 +14,10 @@ import { containWithin, ensureDir, MemoryPathError, realpathSafe } from './path.
 import { applyPatch, bulletLines, lineKey, type PatchOp } from './patch.js'
 import { isPrivatePath, normalizeTopic, topicOfPath, UNRESTRICTED_TRUST } from './privacy.js'
 import { isStale, STALE_MARK, stripStale, type SummaryVerdict } from './summary.js'
+import { DEFAULT_CHARTER } from './default-charter.js'
+
+/** Marker file (under the vault root) recording that the default charter was already seeded or skipped. */
+export const CHARTER_SEED_MARKER = '.charter-seeded'
 
 /** Current UTC date as YYYY-MM-DD. */
 function todayUtc(): string {
@@ -253,6 +257,31 @@ export class MemoryStore {
     } catch {
       return undefined
     }
+  }
+
+  private charterSeedAttempted = false
+
+  /**
+   * Write the default charter to `<root>/AGENTS.md` exactly once per vault.
+   * Never overwrites an existing file, and never re-creates one the user has
+   * since deleted: a `.charter-seeded` marker records that the decision was made
+   * (an existing AGENTS.md also just gets the marker). Runs at most once per
+   * store instance; callers should treat failure as non-fatal.
+   * @returns `true` when the default file was written by this call.
+   */
+  async ensureDefaultCharter(): Promise<boolean> {
+    if (this.charterSeedAttempted) return false
+    this.charterSeedAttempted = true
+    const exists = async (path: string): Promise<boolean> => stat(path).then(() => true, () => false)
+    const marker = join(this.root, CHARTER_SEED_MARKER)
+    if (await exists(marker)) return false
+    let wrote = false
+    if (!(await exists(this.globalCharterPath()))) {
+      await writeFileAtomic(this.globalCharterPath(), DEFAULT_CHARTER, { mode: 0o600, dirMode: 0o700 })
+      wrote = true
+    }
+    await writeFileAtomic(marker, new Date().toISOString() + '\n', { mode: 0o600, dirMode: 0o700 })
+    return wrote
   }
 
   memoriesRoot(): string {

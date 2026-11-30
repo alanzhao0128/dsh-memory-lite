@@ -100,7 +100,8 @@ Full schema and defaults: [`src/config.ts`](https://github.com/alanzhao0128/dsh-
 
 ```
 ~/.agent-memory/
-├── AGENTS.md                       # global agent charter (optional, injected everywhere)
+├── AGENTS.md                       # global agent charter (default seeded on first use, edit freely; injected everywhere)
+├── .charter-seeded                 # marker: default charter already handled; deleting AGENTS.md will not re-create it
 ├── memories/
 │   ├── _index.md                   # unified L0 topic index (generated; hand-editable)
 │   ├── preferences/                # always-expanded cross-topic preferences
@@ -165,6 +166,11 @@ Your memories are not deleted: `~/.agent-memory` is left for you to keep or remo
 - Extraction quality depends on the model you pick; small models produce JSON that needs repair more often.
 
 ## Changelog
+
+### v2.1.0 (2026-11-30)
+- **Default global charter**: on first catalog injection into a fresh vault, if `<root>/AGENTS.md` does not exist, a generic default is written (communication principles + plan-before-acting / destructive-action guardrails; template at [`docs/AGENTS.default.md`](docs/AGENTS.default.md)). It **never overwrites an existing file**; a `.charter-seeded` marker is left so deleting or emptying AGENTS.md later does not bring it back. A write failure never breaks the session.
+- **Windows privacy path matching fix**: `restrictedPaths` / `privatePaths` are now case-insensitive on Windows (drive letter and directory names), `\` and `/` are interchangeable, and a drive-less pattern (e.g. `/work/G7/**`) matches on any drive. Previously a drive/case mismatch with the config missed the rule, and a miss **fails open** (the session is treated as unrestricted). macOS / Linux behaviour is unchanged (still case-sensitive). `matchPathPattern` gained an injectable `platform` argument.
+- On Windows, prefer drive-qualified patterns (`C:\Users\me\Documents\work\**`) or `~/...` for privacy paths.
 
 ### v2.0.0 (2026-11-24)
 - **Catalog summaries can no longer silently go stale (hard guarantee)**: every body change gets one explicit summary judgement (`keep` or new text); a failed judgement leaves a visible `⚠stale` marker.

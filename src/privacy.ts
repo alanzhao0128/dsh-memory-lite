@@ -6,15 +6,21 @@
  * @module dsh-memory-lite/src/privacy
  */
 
-import { resolve } from 'node:path'
+import { posix, win32 } from 'node:path'
 import { expandHomePath } from '@deepseek-ai/dsh-home-paths'
 import type { PrivacyConfig } from './config.js'
 import { DEFAULT_PRIVATE_NAMESPACE, type TrustContext } from './types.js'
 
 /** Normalize a filesystem path or pattern for matching (~ expanded, resolved, forward slashes). */
-function normalizeMatchPath(raw: string): string {
+function normalizeMatchPath(raw: string, platform: NodeJS.Platform): string {
   const expanded = expandHomePath(raw.trim())
-  return resolve(expanded).replaceAll('\\', '/')
+  const api = platform === 'win32' ? win32 : posix
+  return api.resolve(expanded).replaceAll('\\', '/')
+}
+
+/** A Windows path rooted at `\` or `/` but with no drive letter or UNC prefix (e.g. `/work/G7/**`). */
+function isDrivelessWindowsPath(path: string): boolean {
+  return /^[\\/](?![\\/])/.test(path)
 }
 
 /** Escape regex metacharacters except `*`. */
@@ -26,11 +32,29 @@ function escapeRegexExceptStar(text: string): string {
  * Match a working directory against one path pattern (`~` expanded).
  * Supports exact paths, trailing `/**` (matches the directory itself and all
  * descendants, never sibling directories), `/**\/`, and single-segment `*`.
+ *
+ * On Windows (`platform === 'win32'`) matching is case-insensitive (drive letter
+ * and directory names), backslashes and slashes are interchangeable, and a
+ * drive-less pattern such as `/work/G7/**` matches that path on any drive.
+ * A missed match fails open (the session is treated as unrestricted), so
+ * these cases must not silently diverge from the Windows filesystem rules.
+ * @param platform - defaults to `process.platform`; injectable for tests.
  */
-export function matchPathPattern(cwd: string, pattern: string): boolean {
-  const normCwd = normalizeMatchPath(cwd)
-  const normPattern = normalizeMatchPath(pattern)
-  if (!normPattern.includes('*')) return normCwd === normPattern
+export function matchPathPattern(cwd: string, pattern: string, platform: NodeJS.Platform = process.platform): boolean {
+  const win = platform === 'win32'
+  const expandedPattern = expandHomePath(pattern.trim())
+  const driveless = win && isDrivelessWindowsPath(expandedPattern)
+  let normCwd = normalizeMatchPath(cwd, platform)
+  let normPattern: string
+  if (driveless) {
+    normPattern = posix.normalize(expandedPattern.replaceAll('\\', '/')).replace(/(.)\/+$/, '$1')
+    normCwd = normCwd.replace(/^[A-Za-z]:(?=\/)/, '')
+  } else {
+    normPattern = normalizeMatchPath(pattern, platform)
+  }
+  if (!normPattern.includes('*')) {
+    return win ? normCwd.toLowerCase() === normPattern.toLowerCase() : normCwd === normPattern
+  }
   const trailingGlobstar = normPattern.endsWith('/**')
   const core = trailingGlobstar ? normPattern.slice(0, -3) : normPattern
   const escaped = escapeRegexExceptStar(core)
@@ -38,7 +62,7 @@ export function matchPathPattern(cwd: string, pattern: string): boolean {
     .replaceAll('**', '.*')
     .replaceAll('*', '[^/]*')
   const suffix = trailingGlobstar ? '(?:/.*)?' : ''
-  return new RegExp(`^${escaped}${suffix}$`).test(normCwd)
+  return new RegExp(`^${escaped}${suffix}$`, win ? 'i' : '').test(normCwd)
 }
 
 /** Whether a relative memory path or topic belongs to the configured private namespace. */

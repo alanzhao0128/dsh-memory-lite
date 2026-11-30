@@ -251,6 +251,9 @@ export function applyMemoryCatalogInjection(
       }
     }
 
+    // First use of a fresh vault: seed the default charter (never overwrites; failure is non-fatal).
+    await deps.store.ensureDefaultCharter().catch(() => false)
+
     const [visibleEntries, globalCharter] = await Promise.all([
       deps.store.readIndex(trust),
       deps.store.readGlobalCharter(),

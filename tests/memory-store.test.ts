@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   MemoryStore, normalizeContent, parseIndex, parseMemoryFile,
-  renderMemoryFile, renderIndex, slugify, summaryOf, MutationQueue,
+  renderMemoryFile, renderIndex, slugify, summaryOf, MutationQueue, DEFAULT_HISTORY,
 } from '../src/memory-store.js'
+import { DEFAULT_CHARTER } from '../src/default-charter.js'
 import { MemoryPathError } from '../src/path.js'
 
 async function makeStore(): Promise<{ store: MemoryStore; root: string }> {
@@ -254,4 +255,36 @@ test('renderIndex enforces stable ordering: preferences -> public topics -> priv
   const hIdx = rendered.indexOf('## private/health')
   assert.ok(pIdx !== -1 && iIdx !== -1 && gIdx !== -1 && hIdx !== -1)
   assert.ok(pIdx < iIdx && iIdx < gIdx && gIdx < hIdx)
+})
+
+test('ensureDefaultCharter seeds a fresh vault once, never overwrites, and does not resurrect a deleted file', async () => {
+  const { store, root } = await makeStore()
+  try {
+    assert.equal(await store.ensureDefaultCharter(), true)
+    assert.equal(await store.readGlobalCharter(), DEFAULT_CHARTER.trim())
+    // the shipped docs template and the embedded constant must not drift
+    const doc = await readFile(new URL('../docs/AGENTS.default.md', import.meta.url), 'utf8')
+    assert.equal(doc, DEFAULT_CHARTER)
+    // a second store on the same root: marker present -> no-op even after the file is deleted
+    await rm(join(root, 'AGENTS.md'))
+    const again = new MemoryStore(root, () => DEFAULT_HISTORY)
+    assert.equal(await again.ensureDefaultCharter(), false)
+    assert.equal(await again.readGlobalCharter(), undefined)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('ensureDefaultCharter keeps an existing AGENTS.md untouched', async () => {
+  const { store, root } = await makeStore()
+  try {
+    await writeFile(join(root, 'AGENTS.md'), 'mine\n', 'utf8')
+    assert.equal(await store.ensureDefaultCharter(), false)
+    assert.equal(await store.readGlobalCharter(), 'mine')
+    await rm(join(root, 'AGENTS.md'))
+    const again = new MemoryStore(root, () => DEFAULT_HISTORY)
+    assert.equal(await again.ensureDefaultCharter(), false) // marker was written, decision is final
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

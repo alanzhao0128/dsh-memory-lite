@@ -99,7 +99,8 @@ dsh plugin --profile web add @alanzhao/dsh-memory-lite
 
 ```
 ~/.agent-memory/
-├── AGENTS.md                       # 全局行动宪章（可选，所有会话置顶注入）
+├── AGENTS.md                       # 全局行动宪章（首次使用自动写入默认版，可随意改；所有会话置顶注入）
+├── .charter-seeded                 # 标记：默认宪章已处理过，删掉 AGENTS.md 也不会被重新生成
 ├── memories/
 │   ├── _index.md                   # 统一 L0 主题索引（生成；可人工编辑）
 │   ├── preferences/                # 永远展开的跨主题硬偏好
@@ -164,6 +165,11 @@ dsh plugin --profile web remove @alanzhao/dsh-memory-lite
 - 隐式提取的质量取决于你选的模型；小模型更容易产出需要 repair 的 JSON。
 
 ## 变更历史 (Changelog)
+
+### v2.1.0（2026-11-30）
+- **默认全局宪章**：新库首次注入时，若 `<root>/AGENTS.md` 不存在，自动写入一份通用默认版（沟通与灵魂 + 先方案再动手/破坏性红线；模板见 [`docs/AGENTS.default.md`](docs/AGENTS.default.md)）。**绝不覆盖已有文件**；写入后留下 `.charter-seeded` 标记，之后你删除或清空 AGENTS.md 也不会被重新生成。写入失败不影响会话。
+- **Windows 隐私路径匹配修复**：`restrictedPaths` / `privatePaths` 在 Windows 上改为大小写不敏感（盘符与目录名），`\` 与 `/` 等价；不带盘符的模式（如 `/work/G7/**`）匹配任意盘符。此前盘符/大小写与配置不一致会漏匹配，而漏匹配是**失败即放行**（会话被当作不受限）。macOS / Linux 行为不变（仍区分大小写）。`matchPathPattern` 新增可注入的 `platform` 参数。
+- Windows 上写隐私路径建议用带盘符形式（`C:\Users\me\Documents\work\**`）或 `~/...`。
 
 ### v2.0.0（2026-11-24）
 - **目录摘要防过时（硬约束）**：正文每变一次，目录摘要必有一次显式判定（`keep` 或新文本）；判定失败留下可见的 `⚠stale` 标记，绝不静默过时。
