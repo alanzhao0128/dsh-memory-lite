@@ -178,6 +178,14 @@ export function planCatalogLayout(
   return { expanded, collapsed: boundedCollapsed }
 }
 
+/** Whether `entry` is `target` or derived from it through `origin` (e.g. dsh-tool-exec-host copy). */
+function derivesFrom(entry: ToolDefinition | undefined, target: ToolDefinition): boolean {
+  for (let current = entry; current !== undefined; current = current.origin) {
+    if (current === target) return true
+  }
+  return false
+}
+
 /**
  * Decide how the entering batch should carry the memory catalog:
  * publish on first sight, replace or drop a stale in-batch catalog, republish
@@ -192,7 +200,7 @@ export function applyCatalogDecision(params: CatalogDecisionParams): PreStepDeci
   if (current(history.visibleText)) {
     return existing === undefined
       ? decision
-      : { kind: 'enter', messages: decision.messages.filter(message => message.id !== existing.message.id) }
+      : { ...decision, messages: decision.messages.filter(message => message.id !== existing.message.id) }
   }
   if (existing !== undefined && current(existing.text)) return decision
   if (
@@ -203,13 +211,13 @@ export function applyCatalogDecision(params: CatalogDecisionParams): PreStepDeci
   ) {
     return existing === undefined
       ? decision
-      : { kind: 'enter', messages: decision.messages.filter(message => message.id !== existing.message.id) }
+      : { ...decision, messages: decision.messages.filter(message => message.id !== existing.message.id) }
   }
   const catalog = history.published
     ? renderCatalogUpdate(renderOpts)
     : renderCatalogMessage(renderOpts)
   return {
-    kind: 'enter',
+    ...decision,
     messages: existing === undefined
       ? [...decision.messages, catalog]
       : decision.messages.map(message => message.id === existing.message.id ? catalog : message),
@@ -226,16 +234,20 @@ export function applyMemoryCatalogInjection(
   // mid-session never reshuffles L0 and busts the KV prompt cache.
   const sessionHotTopics = new Map<string, readonly string[]>()
 
-  ctx.on('agent/pre-step', async ({ agent, signal }, next): Promise<PreStepDecision> => {
+  ctx.on('agent/pre-step', async ({ agent, signal, modelSelection }, next): Promise<PreStepDecision> => {
     const decision = await next()
     if (decision.kind === 'reject') return decision
     signal.throwIfAborted()
     if (agent.session.header.origin === 'subagent') return decision
-    if (ctx.tools.get(readTool.name, agent) !== readTool) return decision
+    const isPtcRoot = ctx.tools.get('run_code', agent) !== undefined
+    const hasDirectReadTool = derivesFrom(ctx.tools.get(readTool.name, agent), readTool)
+    if (!isPtcRoot && !hasDirectReadTool) return decision
 
     const config = deps.config()
     const session = agent.session as unknown as SessionContextLike
-    const trust = trustForSession(session, deps)
+    const activeProvider = modelSelection?.provider
+      ?? (agent as { model?: { current?: () => { provider?: string } | undefined } }).model?.current?.()?.provider
+    const trust = trustForSession(session, deps, [], activeProvider)
     const sessionId = agent.session.id
 
     let hotTopics = sessionHotTopics.get(sessionId)
@@ -267,7 +279,7 @@ export function applyMemoryCatalogInjection(
 
     return applyCatalogDecision({
       decision,
-      history: catalogHistory(agent),
+      history: await catalogHistory(agent),
       existing: catalogMessage(decision.messages),
       entries: layout.expanded,
       collapsedTopics: layout.collapsed,

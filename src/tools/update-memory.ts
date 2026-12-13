@@ -17,6 +17,7 @@ import { topicOfPath } from '../privacy.js'
 export function applyUpdateMemoryTool(ctx: Context, deps: MemoryDeps): void {
   ctx.tools.register(defineTool({
     name: 'update_memory',
+    host: 'independent',
     description: "Replace a memory's current content with new content; the previous file is archived (History keeps a one-line note). Use when a memory is outdated or contradicts new facts.",
     parameters: {
       path: { type: 'string', required: true, description: 'Memory file path from the catalog, e.g. infra/cpa.md or private/health/checkup.md.' },

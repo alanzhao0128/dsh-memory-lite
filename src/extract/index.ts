@@ -85,13 +85,15 @@ interface ExtractionState {
 /** Minimal structural view of a session the extractor reads; real Sessions satisfy it. */
 export interface ExtractionSessionLike {
   readonly id: string
-  readonly header: { readonly cwd?: string; readonly origin?: 'subagent' }
+  readonly header: { readonly cwd?: string; readonly origin?: string }
   readonly events?: readonly { readonly type: string; readonly seq: number; readonly data: unknown }[]
+  readEvents?(fromSeq?: number, toSeqExclusive?: number): Promise<readonly { readonly type: string; readonly seq: number; readonly data: unknown }[]>
   snapshotEvents?(fromSeq?: number, toSeqExclusive?: number): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[]
   requestHeader(): { readonly config?: { readonly provider?: string; readonly model?: string } } | undefined
 }
 
-function sessionEvents(session: ExtractionSessionLike): readonly { readonly type: string; readonly seq: number; readonly data: unknown }[] {
+async function sessionEvents(session: ExtractionSessionLike): Promise<readonly { readonly type: string; readonly seq: number; readonly data: unknown }[]> {
+  if (session.readEvents !== undefined) return await session.readEvents()
   if (session.snapshotEvents !== undefined) return session.snapshotEvents()
   return session.events ?? []
 }
@@ -217,7 +219,7 @@ export async function extractOnce(
     const raw = await store.readSessionCheckpoint(session.id)
     if (raw !== undefined) state.checkpoint = parseCheckpoint(raw)
   }
-  const events = sessionEvents(session)
+  const events = await sessionEvents(session)
   let maxSeq = 0
   for (const event of events) {
     if (event.seq > maxSeq) maxSeq = event.seq

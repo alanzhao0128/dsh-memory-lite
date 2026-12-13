@@ -16,7 +16,6 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-session'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
-import type { SettingsProvider, SettingsSectionHooks } from '@deepseek-ai/dsh-settings'
 import { Config, resolveConfig, unwrapConfig } from './config.js'
 import type { MemoryConfig, ResolvedConfig } from './config.js'
 import { MemoryStore } from './memory-store.js'
@@ -39,13 +38,23 @@ export const inject = ['tools', 'agents', 'llm', 'timer']
 
 export { Config }
 
+interface SettingsSectionHooksLike<T> {
+  setSource(get: () => T): void
+  onChange(): void
+}
+
+interface SettingsServiceLike {
+  installSection?<T>(ctx: Context, ns: string, schema: unknown, entry: T, hooks: SettingsSectionHooksLike<T>): void
+  configure?(opts: { auto?: boolean }, owner?: unknown): () => void
+}
+
 /** Install settings namespace across dsh <= 0.1.5 (SettingsProvider) and dsh >= 0.1.7 (SettingsForms). */
-function installSettingsCompat<T>(ctx: Context, ns: string, schema: unknown, entry: T, hooks: SettingsSectionHooks<T>): void {
+function installSettingsCompat<T>(ctx: Context, ns: string, schema: unknown, entry: T, hooks: SettingsSectionHooksLike<T>): void {
   void ctx.inject(['settings'], (sctx) => {
-    const settings = sctx.settings as (SettingsProvider & { configure?: (opts: { auto?: boolean }, owner?: unknown) => () => void }) | undefined
+    const settings = (sctx as { settings?: SettingsServiceLike }).settings
     if (settings === undefined) return
-    if (typeof (settings as any).installSection === 'function') {
-      settings.installSection(sctx, ns as never, schema as never, entry, hooks)
+    if (typeof settings.installSection === 'function') {
+      settings.installSection(sctx, ns, schema, entry, hooks)
       return
     }
     hooks.setSource(() => {

@@ -33,11 +33,13 @@ export function assertNotSubagent(exec: ToolExecution): void {
   }
 }
 
-/** Resolve the effective LLM provider for a session (session header first, else live default model). */
+/** Resolve the effective LLM provider for a session (preferredProvider first, then session header, else live default model). */
 export function providerForSession(
   session: SessionContextLike | undefined,
   deps: Pick<MemoryDeps, 'defaultModel'>,
+  preferredProvider?: string,
 ): string | undefined {
+  if (typeof preferredProvider === 'string' && preferredProvider.trim() !== '') return preferredProvider.trim()
   const fromSession = session?.requestHeader?.()?.config?.provider
   if (typeof fromSession === 'string' && fromSession.trim() !== '') return fromSession.trim()
   const fromDefault = deps.defaultModel?.()?.provider
@@ -50,19 +52,26 @@ export function trustForSession(
   session: SessionContextLike | undefined,
   deps: Pick<MemoryDeps, 'config' | 'defaultModel'>,
   extraProviders: readonly (string | undefined)[] = [],
+  preferredProvider?: string,
 ): TrustContext {
   const config = deps.config()
   return evaluateTrust({
     cwd: session?.header?.cwd,
-    provider: providerForSession(session, deps),
+    provider: providerForSession(session, deps, preferredProvider),
     extraProviders,
     privacy: config.privacy,
   })
 }
 
-/** Evaluate the trust boundary for a tool execution. */
+/** Evaluate the trust boundary for a tool execution (covers both current request provider and next-step selected provider). */
 export function trustForExec(exec: ToolExecution, deps: Pick<MemoryDeps, 'config' | 'defaultModel'>): TrustContext {
-  return trustForSession(exec.agent?.session as SessionContextLike | undefined, deps)
+  const session = exec.agent?.session as SessionContextLike | undefined
+  const currentProvider = session?.requestHeader?.()?.config?.provider
+  const nextProvider = (exec.agent as { model?: { current?: () => { provider?: string } | undefined } } | undefined)?.model?.current?.()?.provider
+  const preferredProvider = typeof currentProvider === 'string' && currentProvider.trim() !== ''
+    ? currentProvider
+    : nextProvider
+  return trustForSession(session, deps, [nextProvider], preferredProvider)
 }
 
 /** Current session cwd for a tool execution, if any. */

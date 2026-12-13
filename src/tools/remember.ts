@@ -17,6 +17,7 @@ import { parseSummaryField } from '../summary.js'
 export function applyRememberTool(ctx: Context, deps: MemoryDeps): void {
   ctx.tools.register(defineTool({
     name: 'remember',
+    host: 'independent',
     description: 'Remember something the user explicitly asked you to remember. Call this ONLY when the user asks to remember something; never decide on your own.',
     parameters: {
       topic: {

@@ -13,6 +13,10 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { ToolDefinition, ToolExecution } from '@deepseek-ai/dsh-tools'
 import { resolveConfig } from '../src/config.js'
 import { evaluateTrust, isPrivatePath, matchPathPattern, normalizeTopic, topicOfPath } from '../src/privacy.js'
 import { MemoryStore } from '../src/memory-store.js'
@@ -20,6 +24,9 @@ import { TopicAffinityStore } from '../src/affinity.js'
 import { applyDecisionDetailed } from '../src/extract/index.js'
 import { extractionSystem } from '../src/extract/prompt.js'
 import { MemoryPathError } from '../src/path.js'
+import { applyMemoryCatalogInjection } from '../src/inject.js'
+import { catalogMessage } from '../src/catalog.js'
+import { trustForExec, type MemoryDeps } from '../src/tool-utils.js'
 
 test('privacy: normalizeTopic, isPrivatePath, topicOfPath, and matchPathPattern', () => {
   assert.equal(normalizeTopic('infra'), 'infra')
@@ -188,4 +195,134 @@ test('privacy: matchPathPattern on win32 is case-insensitive, slash-agnostic, an
   // POSIX stays case-sensitive
   assert.equal(matchPathPattern('/work/g7/x', '/work/G7/**', 'linux'), false)
   assert.equal(matchPathPattern('/work/G7/x', '/work/G7/**', 'darwin'), true)
+})
+
+test('agent/pre-step enforces immediate privacy gating from modelSelection.provider even before requestHeader updates', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-prestep-model-sel-'))
+  try {
+    const store = new MemoryStore(root)
+    await store.writeNewMemory('infra/vps.md', 'VPS', 'public infra')
+    await store.refreshIndexEntry('infra/vps.md', 'Public VPS note')
+    await store.writeNewMemory('private/health/exam.md', 'Exam', 'private medical')
+    await store.refreshIndexEntry('private/health/exam.md', 'Private health note')
+
+    const config = resolveConfig({
+      root,
+      privacy: { restrictedProviders: ['llm-g7'] },
+    })
+    const deps: MemoryDeps = {
+      config: () => config,
+      store,
+      defaultModel: () => ({ provider: 'cliproxy', model: 'claude-sonnet' }),
+    }
+    const readTool = { name: 'read_memory' } as unknown as ToolDefinition
+    let preStepListener: ((payload: any, next: () => Promise<PreStepDecision>) => Promise<PreStepDecision>) | undefined
+    const fakeCtx = {
+      tools: { get: (name: string) => (name === 'read_memory' ? readTool : undefined) },
+      on: (event: string, listener: any) => {
+        if (event === 'agent/pre-step') preStepListener = listener
+      },
+    } as unknown as Context
+
+    applyMemoryCatalogInjection(fakeCtx, deps, readTool)
+    assert.ok(preStepListener, 'agent/pre-step listener registered')
+
+    // Case 1: first step (requestHeader() is undefined) with restricted modelSelection
+    const agentFirstStep = {
+      session: {
+        id: 'sess-1',
+        header: { cwd: '/tmp/personal' },
+        surface: { nodes: new Set<number>() },
+        readEvents: async () => [],
+        requestHeader: () => undefined,
+      },
+    }
+    const baseMsg = createUserMessage({ content: [{ type: 'text', text: 'hello' }] })
+    const res1 = await preStepListener!(
+      {
+        agent: agentFirstStep,
+        signal: new AbortController().signal,
+        modelSelection: { provider: 'llm-g7', model: 'deepseek-v4' },
+      },
+      async () => ({ kind: 'enter', messages: [baseMsg] }),
+    )
+    assert.equal(res1.kind, 'enter')
+    const cat1 = catalogMessage(res1.messages)
+    assert.ok(cat1, 'catalog injected in restricted mode')
+    assert.match(cat1!.text, /restricted mode: private memories are hidden/)
+    assert.match(cat1!.text, /infra\/vps\.md/)
+    assert.doesNotMatch(cat1!.text, /private\/health\/exam\.md/)
+
+    // Case 2: mid-session switch (requestHeader() still holds old unrestricted 'cliproxy', modelSelection is now 'llm-g7')
+    const agentSwitched = {
+      session: {
+        id: 'sess-2',
+        header: { cwd: '/tmp/personal' },
+        surface: { nodes: new Set<number>() },
+        readEvents: async () => [],
+        requestHeader: () => ({ config: { provider: 'cliproxy', model: 'claude-sonnet' } }),
+      },
+    }
+    const res2 = await preStepListener!(
+      {
+        agent: agentSwitched,
+        signal: new AbortController().signal,
+        modelSelection: { provider: 'llm-g7', model: 'deepseek-v4' },
+      },
+      async () => ({ kind: 'enter', messages: [baseMsg] }),
+    )
+    assert.equal(res2.kind, 'enter')
+    const cat2 = catalogMessage(res2.messages)
+    assert.ok(cat2, 'catalog injected after mid-session provider switch')
+    assert.match(cat2!.text, /restricted mode: private memories are hidden/)
+    assert.doesNotMatch(cat2!.text, /private\/health\/exam\.md/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('trustForExec returns restricted: true when either current requestHeader or next agent.model.current() is restricted', () => {
+  const config = resolveConfig({
+    privacy: { restrictedProviders: ['llm-g7'] },
+  })
+  const deps = {
+    config: () => config,
+    defaultModel: () => ({ provider: 'cliproxy', model: 'claude-sonnet' }),
+  }
+
+  // Case 1: requestHeader is still unrestricted ('cliproxy'), but next step is switched to restricted ('llm-g7')
+  const execNextRestricted = {
+    agent: {
+      model: { current: () => ({ provider: 'llm-g7', model: 'deepseek-v4' }) },
+      session: {
+        header: { cwd: '/tmp/personal' },
+        requestHeader: () => ({ config: { provider: 'cliproxy', model: 'claude-sonnet' } }),
+      },
+    },
+  } as unknown as ToolExecution
+  assert.deepEqual(trustForExec(execNextRestricted, deps), { restricted: true, reason: 'provider' })
+
+  // Case 2: requestHeader is restricted ('llm-g7'), while next step is switched back to unrestricted ('cliproxy')
+  const execCurrentRestricted = {
+    agent: {
+      model: { current: () => ({ provider: 'cliproxy', model: 'claude-sonnet' }) },
+      session: {
+        header: { cwd: '/tmp/personal' },
+        requestHeader: () => ({ config: { provider: 'llm-g7', model: 'deepseek-v4' } }),
+      },
+    },
+  } as unknown as ToolExecution
+  assert.deepEqual(trustForExec(execCurrentRestricted, deps), { restricted: true, reason: 'provider' })
+
+  // Case 3: both unrestricted -> allowed
+  const execBothUnrestricted = {
+    agent: {
+      model: { current: () => ({ provider: 'cliproxy', model: 'claude-sonnet' }) },
+      session: {
+        header: { cwd: '/tmp/personal' },
+        requestHeader: () => ({ config: { provider: 'cliproxy', model: 'claude-sonnet' } }),
+      },
+    },
+  } as unknown as ToolExecution
+  assert.deepEqual(trustForExec(execBothUnrestricted, deps), { restricted: false })
 })

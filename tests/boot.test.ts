@@ -12,22 +12,28 @@ import { access, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { boot } from '@deepseek-ai/dsh-app-boot'
 
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), '../..')
+const PROJECT_BASE_URL = pathToFileURL(PROJECT_ROOT).href + '/'
 // The Loader boots this plugin from its built artifact (as an installed
 // consumer would), so the REAL-composition test requires a build first.
 const PLUGIN_ENTRY = join(PROJECT_ROOT, 'lib', 'index.js')
 /** Test double for the host 'connection' service the plugin injects. */
 const FAKE_CONNECTION_ENTRY = join(PROJECT_ROOT, 'tests', 'fixtures', 'fake-connection.ts')
+const FAKE_SESSION_DATA_ENTRY = join(PROJECT_ROOT, 'tests', 'fixtures', 'fake-session-data.ts')
 
 /** The rows both boot tests share; the plugin row loads the built lib. */
 function configRows(memoryRoot: string, extra: string[] = []): string[] {
   // Scoped names are quoted: a bare `@` is a reserved YAML indicator.
   return [
+    '- id: fake-session-data',
+    `  name: "${FAKE_SESSION_DATA_ENTRY}"`,
+    '- name: "@deepseek-ai/dsh-session-projection"',
     '- name: "@deepseek-ai/dsh-system-prompt"',
     '- name: "@deepseek-ai/dsh-tools"',
+    '- name: "@deepseek-ai/dsh-tool-registry-native"',
     '- name: "@deepseek-ai/dsh-agent"',
     '- name: "@deepseek-ai/dsh-llm"',
     '- name: "@deepseek-ai/cordis-plugin-timer"',
@@ -50,7 +56,7 @@ test('boots through the Loader and registers the five memory tools', async () =>
     const configPath = join(cwd, 'cordis.yml')
     const memoryRoot = join(cwd, 'memory')
     await writeFile(configPath, configRows(memoryRoot, ['    defaultPeer: boot-test']).join('\n'))
-    const ctx = await boot('dsh-memory-lite-test', configPath, [], undefined, PROJECT_ROOT)
+    const ctx = await boot('dsh-memory-lite-test', configPath, [], undefined, PROJECT_BASE_URL)
     try {
       const tools = ctx.get('tools')
       assert.ok(tools, 'tools service mounted')
@@ -78,9 +84,19 @@ test('misconfigured plugin fails loud at boot', async () => {
   try {
     const configPath = join(cwd, 'cordis.yml')
     await writeFile(configPath, configRows(join(cwd, 'memory'), ['    privacy:', '      namespace: "a/b"']).join('\n'))
-    // Misconfiguration must fail the boot loudly (the Loader wraps the
-    // plugin's thrown error, so assert the rejection, not its exact wording).
-    await assert.rejects(() => boot('dsh-memory-lite-test', configPath, [], undefined, PROJECT_ROOT))
+    // In dsh 0.3.0-rc.1, optional plugin failures are isolated with a warning rather than
+    // tearing down sibling services; the misconfigured plugin itself must fail activation
+    // loudly with its validation error and register no tools.
+    const ctx = await boot('dsh-memory-lite-test', configPath, [], undefined, PROJECT_BASE_URL)
+    try {
+      const entry = [...ctx.loader.entries()].find(e => e.options.id === 'memory-lite')
+      assert.ok(entry, 'memory-lite entry present in loader')
+      // FiberState.FAILED === 3
+      assert.equal(entry!.fiber?.state, 3, 'misconfigured memory-lite must fail activation')
+      assert.equal(ctx.get('tools')?.get('read_memory'), undefined, 'failed plugin must not register tools')
+    } finally {
+      await ctx.fiber.dispose()
+    }
   } finally {
     await rm(cwd, { recursive: true, force: true })
   }
@@ -96,8 +112,12 @@ test('activates without the web-only connection service (headless profile)', asy
     // extraction instead of failing the whole profile boot on
     // "pending (waiting for service: connection)".
     const rows = [
+      '- id: fake-session-data',
+      `  name: "${FAKE_SESSION_DATA_ENTRY}"`,
+      '- name: "@deepseek-ai/dsh-session-projection"',
       '- name: "@deepseek-ai/dsh-system-prompt"',
       '- name: "@deepseek-ai/dsh-tools"',
+      '- name: "@deepseek-ai/dsh-tool-registry-native"',
       '- name: "@deepseek-ai/dsh-agent"',
       '- name: "@deepseek-ai/dsh-llm"',
       '- name: "@deepseek-ai/cordis-plugin-timer"',
@@ -109,7 +129,7 @@ test('activates without the web-only connection service (headless profile)', asy
       '',
     ]
     await writeFile(configPath, rows.join('\n'))
-    const ctx = await boot('dsh-memory-lite-headless-test', configPath, [], undefined, PROJECT_ROOT)
+    const ctx = await boot('dsh-memory-lite-headless-test', configPath, [], undefined, PROJECT_BASE_URL)
     try {
       assert.equal(ctx.get('connection'), undefined, 'this composition has no connection service')
       const tools = ctx.get('tools')

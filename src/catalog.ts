@@ -146,11 +146,19 @@ export function isCurrentCatalogText(text: string, options: RenderCatalogOptions
 }
 
 /** Latest catalog message this session published, plus its text while still on the visible surface. */
-export function catalogHistory(agent: Agent): { published: boolean; visibleText?: string } {
+export async function catalogHistory(agent: Agent): Promise<{ published: boolean; visibleText?: string }> {
   const visible = new Set(agent.session.surface.nodes)
   type EventLike = { type: string; seq: unknown; data: { content?: unknown; source?: unknown } }
-  const sessionAny = agent.session as { events?: readonly EventLike[]; snapshotEvents?: () => readonly EventLike[] }
-  const events = sessionAny.snapshotEvents !== undefined ? sessionAny.snapshotEvents() : (sessionAny.events ?? [])
+  const sessionAny = agent.session as {
+    events?: readonly EventLike[]
+    readEvents?: () => Promise<readonly EventLike[]>
+    snapshotEvents?: () => readonly EventLike[]
+  }
+  const events = sessionAny.readEvents !== undefined
+    ? await sessionAny.readEvents()
+    : sessionAny.snapshotEvents !== undefined
+      ? sessionAny.snapshotEvents()
+      : (sessionAny.events ?? [])
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]!
     if (event.type !== 'user/message') continue

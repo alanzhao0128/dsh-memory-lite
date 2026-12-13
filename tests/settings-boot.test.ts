@@ -13,15 +13,17 @@ import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { boot } from '@deepseek-ai/dsh-app-boot'
 import type { FakeSettingsProvider } from './fixtures/fake-settings.js'
 import type { FakeSettingsForms } from './fixtures/fake-settings-forms.js'
 import { FakeConnectionService } from './fixtures/fake-connection.js'
 
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), '../..')
+const PROJECT_BASE_URL = pathToFileURL(PROJECT_ROOT).href + '/'
 const PLUGIN_ENTRY = join(PROJECT_ROOT, 'lib', 'index.js')
 const FAKE_CONNECTION_ENTRY = join(PROJECT_ROOT, 'tests', 'fixtures', 'fake-connection.ts')
+const FAKE_SESSION_DATA_ENTRY = join(PROJECT_ROOT, 'tests', 'fixtures', 'fake-session-data.ts')
 const FAKE_SETTINGS_ENTRY = join(PROJECT_ROOT, 'tests', 'fixtures', 'fake-settings.ts')
 const FAKE_SETTINGS_FORMS_ENTRY = join(PROJECT_ROOT, 'tests', 'fixtures', 'fake-settings-forms.ts')
 
@@ -44,8 +46,12 @@ test('settings edits apply live to extraction.mode but root/sharing stay pinned'
     const memoryRoot = join(cwd, 'memory')
     const configPath = join(cwd, 'cordis.yml')
     await writeFile(configPath, [
+      '- id: fake-session-data',
+      `  name: "${FAKE_SESSION_DATA_ENTRY}"`,
+      '- name: "@deepseek-ai/dsh-session-projection"',
       '- name: "@deepseek-ai/dsh-system-prompt"',
       '- name: "@deepseek-ai/dsh-tools"',
+      '- name: "@deepseek-ai/dsh-tool-registry-native"',
       '- name: "@deepseek-ai/dsh-agent"',
       '- name: "@deepseek-ai/dsh-llm"',
       '- name: "@deepseek-ai/cordis-plugin-timer"',
@@ -60,7 +66,7 @@ test('settings edits apply live to extraction.mode but root/sharing stay pinned'
       '    defaultPeer: boot-test',
       '',
     ].join('\n'))
-    const ctx = await boot('dsh-memory-lite-settings-test', configPath, [], undefined, PROJECT_ROOT)
+    const ctx = await boot('dsh-memory-lite-settings-test', configPath, [], undefined, PROJECT_BASE_URL)
     try {
       const connection = ctx.get('connection') as FakeConnectionService
       const settings = ctx.get('settings') as FakeSettingsProvider
@@ -103,8 +109,12 @@ test('a pre-seeded settings document is the config source when the row config is
     const configPath = join(cwd, 'cordis.yml')
     // No config on the plugin row (migration shape): settings carry everything.
     await writeFile(configPath, [
+      '- id: fake-session-data',
+      `  name: "${FAKE_SESSION_DATA_ENTRY}"`,
+      '- name: "@deepseek-ai/dsh-session-projection"',
       '- name: "@deepseek-ai/dsh-system-prompt"',
       '- name: "@deepseek-ai/dsh-tools"',
+      '- name: "@deepseek-ai/dsh-tool-registry-native"',
       '- name: "@deepseek-ai/dsh-agent"',
       '- name: "@deepseek-ai/dsh-llm"',
       '- name: "@deepseek-ai/cordis-plugin-timer"',
@@ -123,7 +133,7 @@ test('a pre-seeded settings document is the config source when the row config is
       `  name: "${PLUGIN_ENTRY}"`,
       '',
     ].join("\n"))
-    const ctx = await boot('dsh-memory-lite-seed-test', configPath, [], undefined, PROJECT_ROOT)
+    const ctx = await boot('dsh-memory-lite-seed-test', configPath, [], undefined, PROJECT_BASE_URL)
     try {
       const connection = ctx.get('connection') as FakeConnectionService
       // The seeded settings value (explicit_only) wins over the schema default
@@ -150,8 +160,12 @@ test('settings-provided root and privacy apply on the boot that reads them', asy
     await writeFile(join(settingsRoot, 'memories', '_index.md'), '# Memory Index\n\n## infra\n- infra/vps.md: vps box\n')
     const configPath = join(cwd, 'cordis.yml')
     await writeFile(configPath, [
+      '- id: fake-session-data',
+      `  name: "${FAKE_SESSION_DATA_ENTRY}"`,
+      '- name: "@deepseek-ai/dsh-session-projection"',
       '- name: "@deepseek-ai/dsh-system-prompt"',
       '- name: "@deepseek-ai/dsh-tools"',
+      '- name: "@deepseek-ai/dsh-tool-registry-native"',
       '- name: "@deepseek-ai/dsh-agent"',
       '- name: "@deepseek-ai/dsh-llm"',
       '- name: "@deepseek-ai/cordis-plugin-timer"',
@@ -174,7 +188,7 @@ test('settings-provided root and privacy apply on the boot that reads them', asy
       `    root: ${rowRoot}`,
       '',
     ].join('\n'))
-    const ctx = await boot('dsh-memory-lite-bootcfg-test', configPath, [], undefined, PROJECT_ROOT)
+    const ctx = await boot('dsh-memory-lite-bootcfg-test', configPath, [], undefined, PROJECT_BASE_URL)
     try {
       const connection = ctx.get('connection') as FakeConnectionService
       const snap = await callRpc(connection, 'memory-vault/snapshot', {}) as {
@@ -199,8 +213,12 @@ test('dsh >= 0.1.7 SettingsForms: disables auto-generated form and applies confi
     const memoryRoot = join(cwd, 'memory')
     const configPath = join(cwd, 'cordis.yml')
     await writeFile(configPath, [
+      '- id: fake-session-data',
+      `  name: "${FAKE_SESSION_DATA_ENTRY}"`,
+      '- name: "@deepseek-ai/dsh-session-projection"',
       '- name: "@deepseek-ai/dsh-system-prompt"',
       '- name: "@deepseek-ai/dsh-tools"',
+      '- name: "@deepseek-ai/dsh-tool-registry-native"',
       '- name: "@deepseek-ai/dsh-agent"',
       '- name: "@deepseek-ai/dsh-llm"',
       '- name: "@deepseek-ai/cordis-plugin-timer"',
@@ -218,7 +236,7 @@ test('dsh >= 0.1.7 SettingsForms: disables auto-generated form and applies confi
       '',
     ].join('\n'))
 
-    const ctx = await boot('dsh-memory-lite-forms-test', configPath, [], undefined, PROJECT_ROOT)
+    const ctx = await boot('dsh-memory-lite-forms-test', configPath, [], undefined, PROJECT_BASE_URL)
     try {
       const settings = ctx.get('settings') as FakeSettingsForms
       assert.ok(settings, 'SettingsForms mounted')

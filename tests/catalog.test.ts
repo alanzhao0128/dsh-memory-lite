@@ -74,7 +74,7 @@ test('isCurrentCatalogText matches either framing and detects real change', () =
   assert.equal(isCurrentCatalogText(first, { entries, restricted: true }), false)
 })
 
-test('catalogMessage and catalogHistory track visibility on surface', () => {
+test('catalogMessage and catalogHistory track visibility on surface', async () => {
   const catalog = renderCatalogMessage({ entries })
   const plain = createUserMessage({ content: [{ type: 'text', text: 'hi' }] })
   const found = catalogMessage([plain, catalog])
@@ -83,9 +83,54 @@ test('catalogMessage and catalogHistory track visibility on surface', () => {
 
   const event = { type: 'user/message', seq: 42, data: { ...catalog } }
   const agent = { session: { events: [event], surface: { nodes: new Set([42]) } } } as unknown as Agent
-  assert.equal(catalogHistory(agent).visibleText, textOf(catalog))
+  assert.equal((await catalogHistory(agent)).visibleText, textOf(catalog))
   const compacted = { session: { events: [event], surface: { nodes: new Set([]) } } } as unknown as Agent
-  assert.deepEqual(catalogHistory(compacted), { published: true })
+  assert.deepEqual(await catalogHistory(compacted), { published: true })
+})
+
+test('catalogHistory prefers async readEvents(), falls back to snapshotEvents(), then events', async () => {
+  const catalog1 = renderCatalogMessage({ entries })
+  const catalog2 = renderCatalogUpdate({ entries: changedEntries() })
+  const ev1 = { type: 'user/message', seq: 10, data: { ...catalog1 } }
+  const ev2 = { type: 'user/message', seq: 20, data: { ...catalog2 } }
+
+  // 1. readEvents() wins over snapshotEvents() and events.
+  let readCalled = 0
+  let snapshotCalled = 0
+  const withRead = {
+    session: {
+      readEvents: async () => { readCalled += 1; return [ev2] },
+      snapshotEvents: () => { snapshotCalled += 1; return [ev1] },
+      events: [ev1],
+      surface: { nodes: new Set([10, 20]) },
+    },
+  } as unknown as Agent
+  const resRead = await catalogHistory(withRead)
+  assert.equal(readCalled, 1)
+  assert.equal(snapshotCalled, 0)
+  assert.equal(resRead.visibleText, textOf(catalog2))
+
+  // 2. snapshotEvents() wins over events when readEvents() is absent.
+  const withSnapshot = {
+    session: {
+      snapshotEvents: () => { snapshotCalled += 1; return [ev2] },
+      events: [ev1],
+      surface: { nodes: new Set([10, 20]) },
+    },
+  } as unknown as Agent
+  const resSnap = await catalogHistory(withSnapshot)
+  assert.equal(snapshotCalled, 1)
+  assert.equal(resSnap.visibleText, textOf(catalog2))
+
+  // 3. Fallback to plain events array.
+  const withEvents = {
+    session: {
+      events: [ev1],
+      surface: { nodes: new Set([10]) },
+    },
+  } as unknown as Agent
+  const resEvents = await catalogHistory(withEvents)
+  assert.equal(resEvents.visibleText, textOf(catalog1))
 })
 
 function decision(messages: UserMessage[]): PreStepDecision {
@@ -132,6 +177,60 @@ test('applyCatalogDecision handles publish, skip, update, empty vault, and chart
     globalCharter: '# Charter',
   })
   assert.equal(charterOnly.messages.length, 2)
+})
+
+test('applyCatalogDecision preserves startsRequestSeries: true across all three enter return paths', () => {
+  const userMsg = createUserMessage({ content: [{ type: 'text', text: 'hi' }] })
+  const existingCatalog = renderCatalogMessage({ entries })
+  const existing = { message: existingCatalog, text: textOf(existingCatalog) }
+
+  // Path 1: already visible & current in history, drop redundant in-batch catalog.
+  const d1: PreStepDecision = { kind: 'enter', messages: [userMsg, existingCatalog], startsRequestSeries: true }
+  const r1 = applyCatalogDecision({
+    decision: d1,
+    history: { published: true, visibleText: textOf(existingCatalog) },
+    existing,
+    entries,
+  })
+  assert.equal(r1.kind, 'enter')
+  assert.equal(r1.startsRequestSeries, true)
+  assert.equal(r1.messages.length, 1)
+
+  // Path 2: empty unpublished vault with stale in-batch catalog -> drops it while keeping startsRequestSeries.
+  const d2: PreStepDecision = { kind: 'enter', messages: [userMsg, existingCatalog], startsRequestSeries: true }
+  const r2 = applyCatalogDecision({
+    decision: d2,
+    history: { published: false },
+    existing,
+    entries: [],
+  })
+  assert.equal(r2.kind, 'enter')
+  assert.equal(r2.startsRequestSeries, true)
+  assert.equal(r2.messages.length, 1)
+
+  // Path 3a: fresh publish (append catalog) keeps startsRequestSeries.
+  const d3a: PreStepDecision = { kind: 'enter', messages: [userMsg], startsRequestSeries: true }
+  const r3a = applyCatalogDecision({
+    decision: d3a,
+    history: { published: false },
+    existing: undefined,
+    entries,
+  })
+  assert.equal(r3a.kind, 'enter')
+  assert.equal(r3a.startsRequestSeries, true)
+  assert.equal(r3a.messages.length, 2)
+
+  // Path 3b: replace stale in-batch catalog keeps startsRequestSeries.
+  const d3b: PreStepDecision = { kind: 'enter', messages: [userMsg, existingCatalog], startsRequestSeries: true }
+  const r3b = applyCatalogDecision({
+    decision: d3b,
+    history: { published: false },
+    existing,
+    entries: changedEntries(),
+  })
+  assert.equal(r3b.kind, 'enter')
+  assert.equal(r3b.startsRequestSeries, true)
+  assert.equal(r3b.messages.length, 2)
 })
 
 test('planCatalogLayout expands everything under budget and switches to adaptive map over budget', () => {

@@ -1,25 +1,46 @@
 /**
- * Test double for the host 'settings' service (@deepseek-ai/dsh-settings +
- * a file provider in the real web profile). Backs every namespace section
- * with an in-memory map, so boot tests can mount dsh-memory-lite (whose
- * installSettingsSection injects 'settings'), then simulate a user edit via
- * the public update()/replace() surface and observe the live config change.
+ * Test double for the legacy dsh <= 0.1.5 host 'settings' service (which used
+ * `installSection` and `update`). Kept as a plain Cordis `Service` now that
+ * `SettingsProvider` has been removed from `@deepseek-ai/dsh-settings` in 0.3.0-rc.1,
+ * so legacy compatibility tests in `tests/settings-boot.test.ts` continue to run.
  * @module dsh-memory-lite/tests/fixtures/fake-settings
  */
 
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
-import { SettingsProvider, type SettingsNamespace } from '@deepseek-ai/dsh-settings'
 
 export const name = 'fake-settings'
 
-/** In-memory settings provider: every namespace section lives in a map. */
-export class FakeSettingsProvider extends SettingsProvider {
+interface LegacySectionHooks<T> {
+  setSource(get: () => T): void
+  onChange(): void
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function mergeLayers(under: unknown, over: unknown): unknown {
+  if (over === undefined) return under
+  if (!isPlainObject(under) || !isPlainObject(over)) return over
+  const merged: Record<string, unknown> = { ...under }
+  for (const [key, value] of Object.entries(over)) {
+    if (value === undefined) continue
+    merged[key] = Object.hasOwn(merged, key) ? mergeLayers(merged[key], value) : value
+  }
+  return merged
+}
+
+/** In-memory legacy settings service: every namespace section lives in a map. */
+export class FakeSettingsProvider extends Service {
   /** Raw document: namespace -> user section. Tests read this to assert persistence. */
   readonly sections = new Map<string, Record<string, unknown>>()
+  private readonly hooksByNs = new Map<string, LegacySectionHooks<unknown>>()
 
   constructor(ctx: Context) {
-    super(ctx)
+    super(ctx, 'settings')
   }
 
   get writable(): boolean {
@@ -28,25 +49,36 @@ export class FakeSettingsProvider extends SettingsProvider {
 
   /** Seed a section as if the document already carried it (pre-boot state). */
   seed(ns: string, section: Record<string, unknown>): void {
-    this.sections.set(ns, section)
+    this.sections.set(ns, structuredClone(section))
   }
 
-  /**
-   * Publish the current document through the base provider, mirroring what
-   * the real file provider's Service.init does on boot. The Loader does not
-   * drive this double's init inside apply, so the seed would otherwise never
-   * reach the resolution layer.
-   */
+  /** Register a legacy settings section (dsh <= 0.1.5 contract). */
+  installSection<T>(
+    sctx: Context,
+    ns: string,
+    _schema: unknown,
+    entry: T,
+    hooks: LegacySectionHooks<T>,
+  ): void {
+    this.hooksByNs.set(ns, hooks as LegacySectionHooks<unknown>)
+    hooks.setSource(() => mergeLayers(entry, this.sections.get(ns)) as T)
+    hooks.onChange()
+    sctx.effect(() => () => {
+      if (this.hooksByNs.get(ns) === hooks) this.hooksByNs.delete(ns)
+    }, 'fake-settings.installSection')
+  }
+
+  /** Merge a user edit into a namespace section and notify live listeners. */
+  async update(ns: string, patch: Record<string, unknown>): Promise<void> {
+    const prev = this.sections.get(ns) ?? {}
+    const next = mergeLayers(prev, structuredClone(patch)) as Record<string, unknown>
+    this.sections.set(ns, next)
+    this.hooksByNs.get(ns)?.onChange()
+  }
+
+  /** Notify all installed sections of the current seeded document. */
   publishNow(): void {
-    this.publish(Object.fromEntries(this.sections))
-  }
-
-  protected async load(): Promise<Record<string, unknown>> {
-    return Object.fromEntries(this.sections)
-  }
-
-  protected async persist(ns: SettingsNamespace, section: Record<string, unknown>): Promise<void> {
-    this.sections.set(String(ns), section)
+    for (const hooks of this.hooksByNs.values()) hooks.onChange()
   }
 }
 
@@ -63,7 +95,5 @@ export function apply(ctx: Context, config: FakeSettingsConfig = {}): void {
       provider.seed(ns, section)
     }
   }
-  // Mirror the real provider's post-init published state so a namespace
-  // registered afterwards resolves the seeded section.
   provider.publishNow()
 }

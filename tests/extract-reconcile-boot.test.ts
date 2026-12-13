@@ -9,7 +9,7 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { boot } from '@deepseek-ai/dsh-app-boot'
 import { MemoryStore, parseMemoryFile } from '../src/memory-store.js'
 import { resolveConfig, type MemoryConfig } from '../src/config.js'
@@ -17,8 +17,10 @@ import { extractOnce, type ExtractionSessionLike } from '../src/extract/index.js
 import { createStatusTracker } from '../src/status.js'
 
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), '../..')
+const PROJECT_BASE_URL = pathToFileURL(PROJECT_ROOT).href + '/'
 const PLUGIN_ENTRY = join(PROJECT_ROOT, 'lib', 'index.js')
 const FAKE_CONNECTION_ENTRY = join(PROJECT_ROOT, 'tests', 'fixtures', 'fake-connection.ts')
+const FAKE_SESSION_DATA_ENTRY = join(PROJECT_ROOT, 'tests', 'fixtures', 'fake-session-data.ts')
 
 function sessionLike(id: string, seq: number): ExtractionSessionLike {
   return {
@@ -36,8 +38,12 @@ async function bootCtx(memoryRoot: string): Promise<Awaited<ReturnType<typeof bo
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-reconcile-boot-'))
   const configPath = join(cwd, 'cordis.yml')
   await writeFile(configPath, [
+    '- id: fake-session-data',
+    `  name: "${FAKE_SESSION_DATA_ENTRY}"`,
+    '- name: "@deepseek-ai/dsh-session-projection"',
     '- name: "@deepseek-ai/dsh-system-prompt"',
     '- name: "@deepseek-ai/dsh-tools"',
+    '- name: "@deepseek-ai/dsh-tool-registry-native"',
     '- name: "@deepseek-ai/dsh-agent"',
     '- name: "@deepseek-ai/dsh-llm"',
     '- name: "@deepseek-ai/cordis-plugin-timer"',
@@ -49,7 +55,7 @@ async function bootCtx(memoryRoot: string): Promise<Awaited<ReturnType<typeof bo
     '    root: ' + memoryRoot,
     '',
   ].join('\n'))
-  return boot('dsh-reconcile-boot', configPath, [], undefined, PROJECT_ROOT)
+  return boot('dsh-reconcile-boot', configPath, [], undefined, PROJECT_BASE_URL)
 }
 
 function mockStreamText(text: string): AsyncIterable<any> {

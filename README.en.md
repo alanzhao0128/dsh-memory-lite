@@ -28,7 +28,7 @@ After installing you should see:
 - a full settings page under **Settings → memory-lite** (screenshot below)
 - ask the model to remember something ("remember that I use pnpm") — it calls `remember` and a file lands under `~/.agent-memory/peers/<peer>/memories/preferences/` (directories are created on first use)
 
-Compatibility: **dsh ≥ 0.1.5** (full support for dsh 0.2.1-rc.2 specification and engines constraint, seamless integration with Working Directory decoupling and managed Subagent Activation isolation; dual-track compatibility for 0.1.7+ SettingsForms/configForms, backward compatible to 0.1.5), Node ≥ 22.
+Compatibility: **dsh ≥ 0.1.5** (full compatibility with **dsh 0.3.0-rc.1**: PTC tool root, `dsh-tool-exec-host` execution-host isolation, immediate session-level `modelSelection` privacy gating, async `readEvents()`, and `read_memory`/`search_memory` concurrency safety; dual-track compatibility for 0.1.7+ SettingsForms/configForms, backward compatible to 0.1.5), Node ≥ 22.
 
 <p align="center">
   <img src="docs/preview/settings-extraction.png" alt="Settings → memory-lite: extraction mode and triggers" width="560">
@@ -166,6 +166,13 @@ Your memories are not deleted: `~/.agent-memory` is left for you to keep or remo
 - Extraction quality depends on the model you pick; small models produce JSON that needs repair more often.
 
 ## Changelog
+
+### v2.2.0 (2026-12-13)
+- **Full dsh 0.3.0-rc.1 compatibility (backward compatible with dsh ≥ 0.1.5)**:
+  - **PTC root & `dsh-tool-exec-host` support**: fixed silent skipping of L0 catalog and global charter injection under PTC tool roots (`run_code`) and execution-host wrapped copies (following the `origin` chain), while preserving `restrict` / same-name shadow filtering under native roots.
+  - **Execution-host isolation & concurrency safety**: all 5 memory tools declare `host: 'independent'` so they run cleanly under any execution-host selection; read-only tools (`read_memory` / `search_memory`) opt into `isConcurrencySafe`, while write/delete tools stay exclusive.
+  - **Immediate `modelSelection` privacy gating**: `agent/pre-step` reads `modelSelection.provider` (falling back to `agent.model.current()`) immediately on the step, and `trustForExec` checks both the current request provider and the next-step selected provider so mid-session switches enforce `private/` isolation without a 1-step lag; `applyCatalogDecision` preserves `startsRequestSeries` and other decision fields.
+  - **Async `readEvents()` & client specifier alignment**: migrated session history reads to async `readEvents()` (with `snapshotEvents()` / `events` fallbacks), removed deleted `dsh-settings` type imports, widened `header.origin`, and updated browser `Tooltip` loading to prefer `@deepseek-ai/dsh-client-ui-primitives/client` with fallback.
 
 ### v2.1.0 (2026-11-30)
 - **Default global charter**: on first catalog injection into a fresh vault, if `<root>/AGENTS.md` does not exist, a generic default is written (communication principles + plan-before-acting / destructive-action guardrails; template at [`docs/AGENTS.default.md`](docs/AGENTS.default.md)). It **never overwrites an existing file**; a `.charter-seeded` marker is left so deleting or emptying AGENTS.md later does not bring it back. A write failure never breaks the session.

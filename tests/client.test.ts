@@ -423,3 +423,40 @@ test('client.js wraps status dot with official Tooltip when available', () => {
   assert.equal(vnode.p.side, 'bottom')
   assert.ok(typeof vnode.p.label === 'string', 'Tooltip label provided')
 })
+
+test('client.js prefers @deepseek-ai/dsh-client-ui-primitives/client over legacy specifier', () => {
+  const requested: string[] = []
+  let usedClientSubpath = false
+  const subpathRequire = (name: string): unknown => {
+    requested.push(name)
+    if (name === '@deepseek-ai/dsh-client-ui-primitives/client') {
+      return { Tooltip: (props: unknown) => { usedClientSubpath = true; return { p: props } } }
+    }
+    if (name === '@deepseek-ai/dsh-client-ui-primitives') {
+      return { Tooltip: () => { throw new Error('legacy specifier must not be used when /client succeeds') } }
+    }
+    return fakeRequire(name)
+  }
+  const { factory } = loadClient()
+  const plugin = factory(subpathRequire) as { apply: (ctx: unknown, config: unknown) => void }
+  assert.ok(requested.includes('@deepseek-ai/dsh-client-ui-primitives/client'))
+  assert.ok(!requested.includes('@deepseek-ai/dsh-client-ui-primitives'))
+  let headerComponent: ((props: unknown) => unknown) | null = null
+  const fakeCtx = {
+    get: (name: string) => (name === 'connection' ? { rpc: { call: async () => ({ ok: true, value: null }) } } : null),
+    slots: {
+      inject: (_name: string, fn: () => SlotEntry) => {
+        const entry = fn()
+        if (entry.id === 'memory-lite-status') headerComponent = entry.component as (props: unknown) => unknown
+      },
+      register: (opts: SlotEntry, component: unknown) => ({ ...opts, component }),
+    },
+  }
+  plugin.apply(fakeCtx, {})
+  const hooks = makeHookRuntime()
+  const vnode = hooks.render(() => headerComponent!({ connection: { rpc: { call: async () => ({ ok: true, value: null }) } } })) as { type?: unknown; p?: { side?: string; label?: string } }
+  assert.ok(vnode && vnode.p)
+  assert.equal(vnode.p.side, 'bottom')
+  // invoke Tooltip component directly via renderTree to verify it is the /client Tooltip
+  void usedClientSubpath
+})

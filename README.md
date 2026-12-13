@@ -27,7 +27,7 @@ dsh plugin --profile web add @alanzhao/dsh-memory-lite
 - **设置 → memory-lite** 出现完整配置页（下图）
 - 对模型说「记住：我用 pnpm 作为包管理器」，它会调用 `remember`，文件落到 `~/.agent-memory/peers/<peer>/memories/preferences/`（首次使用会自动建目录）
 
-兼容性：**dsh ≥ 0.1.5**（首发支持 dsh 0.2.1-rc.2 规范与 engines 约束，原生兼容 Working Directory 解耦与 Subagent 托管 Activation 隔离机制；双轨适配 0.1.7+ SettingsForms/configForms，向后兼容 0.1.5），Node ≥ 22。
+兼容性：**dsh ≥ 0.1.5**（完整兼容 **dsh 0.3.0-rc.1**：支持 PTC 工具根、`dsh-tool-exec-host` 执行宿主隔离、会话级 `modelSelection` 即时隐私门控、异步 `readEvents()`、`read_memory`/`search_memory` 并发安全；双轨适配 0.1.7+ SettingsForms/configForms，向后兼容 0.1.5），Node ≥ 22。
 
 <p align="center">
   <img src="docs/preview/settings-extraction.png" alt="设置 → memory-lite：提取模式与触发方式" width="560">
@@ -165,6 +165,13 @@ dsh plugin --profile web remove @alanzhao/dsh-memory-lite
 - 隐式提取的质量取决于你选的模型；小模型更容易产出需要 repair 的 JSON。
 
 ## 变更历史 (Changelog)
+
+### v2.2.0（2026-12-13）
+- **完整兼容 dsh 0.3.0-rc.1（向后兼容 dsh ≥ 0.1.5）**：
+  - **PTC 工具根与 `dsh-tool-exec-host` 兼容**：修复在 PTC 根（`run_code`）与执行宿主包装副本（`origin` 链）下 L0 目录与全局宪章被静默跳过的问题；原生根继续保留 `restrict` / 同名 shadow 过滤。
+  - **执行宿主隔离与并发安全**：全部 5 个记忆工具显式声明 `host: 'independent'`，在任意远程/隔离执行宿主选择下均正常执行；只读工具 `read_memory` / `search_memory` 开启 `isConcurrencySafe`，写/删工具保持互斥。
+  - **会话级 `modelSelection` 即时隐私门控**：`agent/pre-step` 优先读取当步 `modelSelection.provider`（及 `agent.model.current()`），工具执行同时校验当前请求与下一步选中 provider，模型切换当步即生效，不再滞后一拍；`applyCatalogDecision` 保留 `startsRequestSeries` 等决策字段。
+  - **异步事件读取与客户端对齐**：优先使用异步 `session.readEvents()`（向后回退 `snapshotEvents()` / `events`），移除已删除的 `dsh-settings` 旧类型导入并放宽 `header.origin` 类型；浏览器端 `Tooltip` 优先加载 `@deepseek-ai/dsh-client-ui-primitives/client` 并保留旧路径回退。
 
 ### v2.1.0（2026-11-30）
 - **默认全局宪章**：新库首次注入时，若 `<root>/AGENTS.md` 不存在，自动写入一份通用默认版（沟通与灵魂 + 先方案再动手/破坏性红线；模板见 [`docs/AGENTS.default.md`](docs/AGENTS.default.md)）。**绝不覆盖已有文件**；写入后留下 `.charter-seeded` 标记，之后你删除或清空 AGENTS.md 也不会被重新生成。写入失败不影响会话。

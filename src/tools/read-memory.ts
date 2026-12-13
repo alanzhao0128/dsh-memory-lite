@@ -15,6 +15,8 @@ import { topicOfPath } from '../privacy.js'
 export function applyReadMemoryTool(ctx: Context, deps: MemoryDeps) {
   const tool = defineTool({
     name: 'read_memory',
+    host: 'independent',
+    isConcurrencySafe: () => true,
     description: 'Read one memory file (e.g. infra/cpa.md) or list all memories inside a topic directory (e.g. private/health/). Use exact paths from the memory catalog or search_memory results.',
     parameters: {
       path: {
