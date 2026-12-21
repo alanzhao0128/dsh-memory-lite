@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -284,6 +284,40 @@ test('ensureDefaultCharter keeps an existing AGENTS.md untouched', async () => {
     await rm(join(root, 'AGENTS.md'))
     const again = new MemoryStore(root, () => DEFAULT_HISTORY)
     assert.equal(await again.ensureDefaultCharter(), false) // marker was written, decision is final
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('resolve blocks _index.md, top-level files, bare private files, and symlinks to _index.md', async () => {
+  const { store, root } = await makeStore()
+  try {
+    await store.writeNewMemory('infra/vps.md', 'VPS', 'box')
+    await store.refreshIndexEntry('infra/vps.md', 'Public VPS')
+    await store.writeNewMemory('private/health/zhao.md', 'Zhao', 'secret exam')
+    await store.refreshIndexEntry('private/health/zhao.md', 'Private exam')
+
+    const restricted = { restricted: true as const, reason: 'hidePrivate' as const }
+
+    // _index.md must never be readable or writable through model-facing resolve/read/update/softDelete
+    await assert.rejects(() => store.resolve('_index.md'), MemoryPathError)
+    await assert.rejects(() => store.resolve('_index.md', { trust: restricted }), MemoryPathError)
+    await assert.rejects(() => store.readFile('_index.md', restricted), MemoryPathError)
+    await assert.rejects(() => store.updateCurrent('_index.md', 'corrupt'), MemoryPathError)
+    await assert.rejects(() => store.softDelete('_index.md'), MemoryPathError)
+    await assert.rejects(() => store.resolve('infra/_index.md'), MemoryPathError)
+
+    // Top-level files without a topic directory and bare private/<file>.md are rejected
+    await assert.rejects(() => store.resolve('orphan.md'), MemoryPathError)
+    await assert.rejects(() => store.resolve('private/bare.md'), MemoryPathError)
+
+    // A symlink inside a topic pointing to _index.md is also rejected
+    await symlink(join(root, 'memories', '_index.md'), join(root, 'memories', 'infra', 'sneak.md'))
+    await assert.rejects(() => store.readFile('infra/sneak.md', restricted), MemoryPathError)
+
+    // readIndex() still works directly and filters private in restricted mode
+    assert.equal((await store.readIndex()).length, 2)
+    assert.deepEqual((await store.readIndex(restricted)).map(e => e.path), ['infra/vps.md'])
   } finally {
     await rm(root, { recursive: true, force: true })
   }

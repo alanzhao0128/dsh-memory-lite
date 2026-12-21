@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { boot } from '@deepseek-ai/dsh-app-boot'
 import { MemoryStore } from '../src/memory-store.js'
 import { resolveConfig } from '../src/config.js'
-import { extractOnce, type ExtractionSessionLike } from '../src/extract/index.js'
+import { extractKeywords, extractOnce, type ExtractionSessionLike } from '../src/extract/index.js'
 import { createStatusTracker } from '../src/status.js'
 import { FakeConnectionService } from './fixtures/fake-connection.js'
 
@@ -604,4 +604,65 @@ test('extractOnce splits a route whose model id contains a slash (§17, pi-ai st
     await ctx.fiber.dispose()
     await rm(tmp, { recursive: true, force: true })
   }
+})
+
+test('extractOnce respects extraction.includeDigest = false (omits digest from prompt and skips rollDigest)', async () => {
+  await access(PLUGIN_ENTRY, constants.F_OK)
+  const tmp = await mkdtemp(join(tmpdir(), 'dsh-extract-nodigest-'))
+  const ctx = await bootCtx(tmp)
+  try {
+    const prompts: string[] = []
+    ctx.on('llm/stream', (options: any) => {
+      const firstMsg = options?.messages?.[0]?.content?.[0]?.text ?? ''
+      prompts.push(String(firstMsg))
+      return mockStreamText('{"decision":"skip"}')
+    })
+    const store = new MemoryStore(tmp)
+    const config = resolveConfig({
+      root: tmp,
+      extraction: { includeDigest: false, messageScope: ['user', 'assistant', 'tool_result'] },
+    })
+    const session = sessionLike('session-no-digest', 30)
+    const state = {
+      pending: 3,
+      lastExtractAt: null,
+      inFlight: true,
+      checkpoint: { version: 1 as const, checkpoint: { seq: 0 }, digest: 'PREVIOUS DIGEST SENTINEL', audit: [] },
+      idleDispose: null,
+      cancel: null,
+    }
+    await extractOnce(session, state, ctx, { config: () => config, store }, new AbortController().signal, createStatusTracker())
+
+    assert.equal(prompts.length, 1)
+    assert.ok(!prompts[0]!.includes('PREVIOUS DIGEST SENTINEL'), 'digest must not be sent when includeDigest is false')
+    assert.ok(!prompts[0]!.includes('Session digest'), 'Session digest heading must be omitted when includeDigest is false')
+    // Existing digest in checkpoint must remain untouched (rollDigest not called)
+    const checkpoint = JSON.parse(await readFile(join(tmp, 'sessions', 'session-no-digest.json'), 'utf8'))
+    assert.equal(checkpoint.digest, 'PREVIOUS DIGEST SENTINEL')
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(tmp, { recursive: true, force: true })
+  }
+})
+
+test('extractKeywords produces CJK bigrams while filtering stop chars and keeping Latin words', () => {
+  const zh = extractKeywords('请记住用户喜欢用深色主题', 8)
+  assert.ok(zh.length > 0, 'pure Chinese text must produce non-empty keywords')
+  assert.ok(zh.includes('深色') || zh.includes('主题') || zh.includes('喜欢'))
+
+  const repeated = extractKeywords('用户喜欢深色主题，深色主题很护眼，喜欢深色', 8)
+  assert.equal(repeated[0], '深色')
+
+  // Single-char stop words (的, 是, 和, 我, 你, 不) must not form junk bigrams
+  const withStop = extractKeywords('我的苹果是红色的和你的不同', 8)
+  assert.ok(withStop.includes('苹果'))
+  assert.ok(withStop.includes('红色'))
+  assert.ok(!withStop.some(k => /[的是和我你不]/.test(k)))
+
+  // Latin keywords continue to work alongside CJK
+  const mixed = extractKeywords('Docker container 部署在 Contabo 上，使用 Docker', 8)
+  assert.equal(mixed[0], 'docker')
+  assert.ok(mixed.includes('container'))
+  assert.ok(mixed.includes('contabo'))
+  assert.ok(mixed.includes('部署'))
 })

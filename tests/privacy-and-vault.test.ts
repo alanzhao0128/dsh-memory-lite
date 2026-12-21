@@ -326,3 +326,69 @@ test('trustForExec returns restricted: true when either current requestHeader or
   } as unknown as ToolExecution
   assert.deepEqual(trustForExec(execBothUnrestricted, deps), { restricted: false })
 })
+
+test('privacy: matchPathPattern supports multi-segment mid-path /**/ and ** globs without leaking siblings', () => {
+  const pattern = '/Users/alan/Documents/**/G7/**'
+  assert.equal(matchPathPattern('/Users/alan/Documents/G7', pattern, 'darwin'), true)
+  assert.equal(matchPathPattern('/Users/alan/Documents/G7/x', pattern, 'darwin'), true)
+  assert.equal(matchPathPattern('/Users/alan/Documents/a/G7/x', pattern, 'darwin'), true)
+  assert.equal(matchPathPattern('/Users/alan/Documents/a/b/G7/x', pattern, 'darwin'), true)
+  assert.equal(matchPathPattern('/Users/alan/Documents/a/b/c/G7/y/z', pattern, 'darwin'), true)
+  // Sibling directories must NOT match
+  assert.equal(matchPathPattern('/Users/alan/Documents/a/b/G7-other/x', pattern, 'darwin'), false)
+  assert.equal(matchPathPattern('/Users/alan/Documents/a/G7other', pattern, 'darwin'), false)
+  assert.equal(matchPathPattern('/Users/alan/Documents-other/a/G7/x', pattern, 'darwin'), false)
+
+  // Single-segment * still matches only one segment
+  const singleStar = '/Users/alan/Documents/*/G7/**'
+  assert.equal(matchPathPattern('/Users/alan/Documents/a/G7/x', singleStar, 'darwin'), true)
+  assert.equal(matchPathPattern('/Users/alan/Documents/a/b/G7/x', singleStar, 'darwin'), false)
+
+  // Windows mid-path /**/ preserves case-insensitivity and drive-less matching
+  assert.equal(matchPathPattern('C:\\Users\\Alan\\Documents\\a\\b\\g7\\x', 'C:\\Users\\Alan\\Documents\\**\\G7\\**', 'win32'), true)
+  assert.equal(matchPathPattern('D:\\work\\a\\b\\g7\\x', '/work/**/G7/**', 'win32'), true)
+  assert.equal(matchPathPattern('D:\\work\\a\\b\\g7-other\\x', '/work/**/G7/**', 'win32'), false)
+})
+
+test('extract: applyDecisionDetailed skips merge/update targeting public files under privatePaths', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-extract-forced-private-'))
+  try {
+    const store = new MemoryStore(root)
+    await store.writeNewMemory('dev/proj.md', 'Proj', 'public fact')
+    await store.refreshIndexEntry('dev/proj.md', 'public project')
+    await store.writeNewMemory('private/health/zhao.md', 'Zhao', 'baseline exam')
+    await store.refreshIndexEntry('private/health/zhao.md', 'health baseline')
+
+    const pubBefore = (await store.readFile('dev/proj.md')).content
+    const trust = { restricted: false as const, forcedPrivateTopic: 'private/health' }
+
+    // merge targeting a public file must be skipped, leaving the public file untouched
+    const mergedPublic = await applyDecisionDetailed(store, {
+      kind: 'merge', path: 'dev/proj.md', content: 'sensitive medical fact',
+    }, { trust })
+    assert.deepEqual(mergedPublic, { path: 'dev/proj.md', applied: 'skip' })
+    assert.equal((await store.readFile('dev/proj.md')).content, pubBefore)
+
+    // update targeting a public file must also be skipped
+    const updatedPublic = await applyDecisionDetailed(store, {
+      kind: 'update', path: 'dev/proj.md', content: 'overwrite with sensitive info', summaryVerdict: { kind: 'set', text: 'overwritten' },
+    }, { trust })
+    assert.deepEqual(updatedPublic, { path: 'dev/proj.md', applied: 'skip' })
+    assert.equal((await store.readFile('dev/proj.md')).content, pubBefore)
+
+    // merge and update targeting private files continue to succeed
+    const mergedPrivate = await applyDecisionDetailed(store, {
+      kind: 'merge', path: 'private/health/zhao.md', content: 'follow-up lab normal',
+    }, { trust })
+    assert.equal(mergedPrivate.applied, 'merge')
+    assert.match((await store.readFile('private/health/zhao.md')).content, /follow-up lab normal/)
+
+    const updatedPrivate = await applyDecisionDetailed(store, {
+      kind: 'update', path: 'private/health/zhao.md', content: '2026 annual exam all normal', summaryVerdict: { kind: 'set', text: '2026 annual exam' },
+    }, { trust })
+    assert.equal(updatedPrivate.applied, 'update')
+    assert.match((await store.readFile('private/health/zhao.md')).content, /2026 annual exam all normal/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

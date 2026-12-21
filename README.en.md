@@ -26,9 +26,9 @@ After installing you should see:
 
 - a `memory-lite` capsule in the session header: **green** = last extraction ok, gray = extraction off, red = last extraction failed
 - a full settings page under **Settings → memory-lite** (screenshot below)
-- ask the model to remember something ("remember that I use pnpm") — it calls `remember` and a file lands under `~/.agent-memory/peers/<peer>/memories/preferences/` (directories are created on first use)
+- ask the model to remember something ("remember that I use pnpm") — it calls `remember` and a file lands under `~/.agent-memory/memories/preferences/` (directories are created on first use)
 
-Compatibility: **dsh ≥ 0.1.5** (full compatibility with **dsh 0.3.0-rc.1**: PTC tool root, `dsh-tool-exec-host` execution-host isolation, immediate session-level `modelSelection` privacy gating, async `readEvents()`, and `read_memory`/`search_memory` concurrency safety; dual-track compatibility for 0.1.7+ SettingsForms/configForms, backward compatible to 0.1.5), Node ≥ 22.
+Compatibility: **dsh ≥ 0.1.5** (tested on **dsh 0.3.0-rc.4**; full compatibility with 0.3.0-rc.1: PTC tool root, `dsh-tool-exec-host` execution-host isolation, immediate session-level `modelSelection` privacy gating, async `readEvents()`, and `read_memory`/`search_memory` concurrency safety; dual-track compatibility for 0.1.7+ SettingsForms/configForms, backward compatible to 0.1.5), Node ≥ 22.
 
 <p align="center">
   <img src="docs/preview/settings-extraction.png" alt="Settings → memory-lite: extraction mode and triggers" width="560">
@@ -41,9 +41,9 @@ Compatibility: **dsh ≥ 0.1.5** (full compatibility with **dsh 0.3.0-rc.1**: PT
 | Explicit memory (5 tools) | `read_memory` / `search_memory` / `remember` / `update_memory` / `forget_memory`; `update` archives the previous content into `## History`, `forget` is a soft delete into `.trash/`; `remember` / `update_memory` take a **required** `summary` parameter (a one-line catalog summary, or `"keep"`) — see "Catalog summary consistency" below |
 | L0 catalog injection | one resident catalog message per session (rendered from `_index.md`); re-published when the index changes or compaction moves it off the visible surface |
 | Implicit extraction | a background run feeds the new conversation window to the model and applies a create / merge / update / skip decision, with dedup search and parse-failure repair; before landing on an existing file the model is shown that file's numbered lines for a reconcile pass (replace / delete / insert / noop) instead of a blind append |
-| Cross-peer sharing | mount another peer's memories read-only under `shared/<name>/` |
+| Settings-page Memory Vault (v2.3.0+) | Settings → memory-lite → "记忆库": browse / search / filter memory files by topic, Markdown preview + raw text, and hand-edit existing memories (whole raw Markdown + a separate summary field); `AGENTS.md` is editable, `_index.md` is read-only; saves use SHA-256 conflict detection and `.history/` snapshots |
 | Header indicator | capsule + three-state dot in the session header, polling the run status every 10 s |
-| Peer isolation | the peer name derives from the session cwd (basename + short hash); cwd-less sessions fall back to `defaultPeer` |
+| Unified topic vault | every session shares one `~/.agent-memory/memories/<topic>/` tree; no peer isolation, cross-directory tasks just work |
 
 <p align="center">
   <img src="docs/preview/settings-model.png" alt="Settings → memory-lite: message scope, extraction model, reasoning effort" width="560">
@@ -54,24 +54,24 @@ Compatibility: **dsh ≥ 0.1.5** (full compatibility with **dsh 0.3.0-rc.1**: PT
 | When | Cost |
 |---|---|
 | Every step | the 5 tool schemas are injected (~300–800 tokens) |
-| Every session | one resident catalog message, capped at 1200 tokens by default; near-zero incremental cost once the KV cache hits |
+| Every session | one resident catalog message, capped at 3500 tokens by default; near-zero incremental cost once the KV cache hits |
 | Every explicit remember | one tool call; the index rebuild costs no LLM |
 | Every implicit extraction | **one LLM call** (two when the answer needs a repair); when the model gave no summary judgement and the body really changed, **one more small "re-summarize" call**; using your default model or a pinned one |
 
-Default triggers: 50 new conversation messages (`windowTurns`) or 30 minutes idle (`idleTimeoutMin`); turn-boundary and flush triggers are off by default.
+Default triggers: 50 new conversation messages (`windowTurns`) or 30 minutes idle (`idleTimeoutMin`). The turn-boundary and flush triggers are enabled in the schema by default (`minTurnExtract: 5`, `turnDebounceMs: 30000`); they cost more, so turn them off in Settings if you don't need them.
 
 > **Tip**: extraction is a structured JSON task and needs no reasoning. Set **reasoning effort = off** — otherwise the model can spend the whole output budget thinking (two calls and 20–80 s per run).
 
 ## Configuration
 
-Everything is edited in **Settings → memory-lite** and stored under the `dsh-memory-lite:` section of `~/.dsh/settings.yaml`. Most fields apply on save; `root` and `sharing.*` need a restart.
+Everything is edited in **Settings → memory-lite** (persisted into the `config` of the `memory-lite` row in the active profile's Cordis configuration). Apart from `root`, which needs a restart, fields apply on save (`history.*` and `tools.*` are only configurable through `cordis.patch.yml` and are not shown in Settings).
 
 | Group | Field | Notes |
 |---|---|---|
 | Extraction | Mode | `incremental` (default, implicit extraction on) / `explicit_only` / `off` |
 | Triggers | Window turns | one run once this many new messages accumulate; default 50; 0 = trigger on every message (not a disable) |
 | | Idle timeout (min) | extract the remaining window after N idle minutes; default 30 |
-| | Turn-boundary / flush triggers | off by default (more expensive) |
+| | Turn-boundary / flush triggers | enabled in the schema by default (more expensive; turn off to save cost) |
 | | Min messages / debounce | thresholds for the two triggers above |
 | Content | Max messages | most messages fed to the model per run; default 20 |
 | | Message scope | default user + assistant; raw tool results excluded (cost and noise only); all three unchecked = the default |
@@ -84,12 +84,12 @@ Everything is edited in **Settings → memory-lite** and stored under the `dsh-m
 | | `extraction.reconcileMaxBytes` | byte budget for the numbered Current shown to the reconcile call, default 24576; larger files skip reconcile and append |
 | History | `history.maxEntries` / `entryMaxChars` | keep only the newest N History lines per file (default 5), each at most M characters (default 240). Set in `cordis.patch.yml` only, **restart to apply** |
 | | `history.archiveKeep` | save the whole previous file as a snapshot before every update / patch (newest 5 kept by default, 0 = off). **Restart to apply** |
-| | Audit log | writes `peers/{peer}/sessions/{session-id}.json` and `extraction.log` |
+| | Audit log | writes `~/.agent-memory/sessions/{session-id}.json` and `extraction.log` |
 | Catalog | Token cap | L0 catalog cap (default 3500): full expansion under cap, adaptive Topic Map over cap |
 | | `index.hotBudgetRatio` | share of post-preferences budget given to expanded hot topics (default `0.7`) |
-| UI | Indicator order | header utilities slot order; refresh the page after saving |
+| UI | Indicator order | reserved, not wired yet (indicator is fixed at `order: -20`) |
 | Storage & Privacy | Memory root | `~/.agent-memory` by default, **restart to apply** |
-| | Hide private (`privacy.hidePrivate`) | one-click screen-share shield hiding `private/` everywhere (live) |
+| | Hide private (`privacy.hidePrivate`) | one-click screen-share shield hiding `private/` from the model side (L0 injection, all 5 tools, background extraction; live). **The settings-page Memory Vault manual editor does not hide `private/*`** — the human editor has full access to memory contents |
 | | Private namespace (`privacy.namespace`) | top-level directory for sensitive topics (default `private`, live) |
 | | Restricted exits (`privacy.restrictedProviders` / `restrictedPaths`) | automatically hides & blocks `private/` whenever using restricted providers or directories |
 | | Forced private paths (`privacy.privatePaths`) | optional safety net forcing writes/extractions under matching cwds into `private/<subtopic>` |
@@ -115,7 +115,17 @@ Full schema and defaults: [`src/config.ts`](https://github.com/alanzhao0128/dsh-
 └── .trash/                         # soft-deleted memories (dated folders)
 ```
 
-Each memory file uses `## Current` / `## History` / `## Related`. Before an update the complete previous file is saved under `.history/`, and `## History` itself keeps only the newest few one-line notes instead of piling up old bodies. The catalog summary describes the whole file, and every body change gets an explicit summary judgement (next section). The four categories are retrieval paths for the model: preferences (always relevant), entities (mentioned knowledge), events (time-related), experiences (task lessons).
+Each memory file uses `## Current` / `## History` / `## Related`. Before an update the complete previous file is saved under `.history/`, and `## History` itself keeps only the newest few one-line notes instead of piling up old bodies. The catalog summary describes the whole file, and every body change gets an explicit summary judgement (next section). Topics are the retrieval paths for the model: `preferences/` is always expanded, the rest are organised by topic (`infra/`, `dsh/`, `g7/`, `video/`, …), and sensitive content goes under `private/<subtopic>/`.
+
+### Browse & edit from Settings (v2.3.0+)
+
+**Settings → memory-lite → "记忆库"**:
+
+- The list is grouped by topic with path/summary search and a topic filter; `AGENTS.md` (global charter, editable) and `_index.md` (memory catalog, read-only) are pinned at the top.
+- Open a file for a Markdown preview or the raw text; edit the whole raw Markdown verbatim (no re-flowing, no automatic bullet rewriting) and, for memory files, a separate catalog summary field (leave as-is = keep; change it = set, updating `_index.md` and clearing `⚠stale`).
+- Saves are CAS-protected with `revision = sha256:<hex>`: if the model / background extraction changed the file meanwhile, you get a conflict and can either "reload latest" or "force overwrite" (the previous version is still archived to `.history/`).
+- 256 KiB per file (larger files are read-only); `_index.md` cannot be saved; v2.3.0 has **no create / delete / rename**.
+- The manual editor is not constrained by `hidePrivate` / `restrictedProviders` / `restrictedPaths` (those only constrain the model side); extraction and the 5 tools keep their original gates.
 
 ### Catalog summary consistency
 
@@ -130,7 +140,7 @@ The one-line summary of each file in `_index.md` no longer goes quietly stale af
 ## How it works (short version)
 
 - **Catalog injection**: in the `agent/pre-step` waterfall the peer's `_index.md` is rendered into one `user/message` carrying the official `plugin` source kind with the `catalog` form; subagent sessions get none.
-- **Extraction**: triggered by `windowTurns` or idle → select the window → grep existing memories for dedup → one LLM decision → (when it lands on an existing file) a second LLM reconcile call that sees the file's numbered lines and answers with replace / delete / insert / append or noop; out-of-range lines, heavily shortened lines and mass deletions are rejected and fall back to append → write files → settle the catalog summary (one extra re-summarize call when needed) → advance the per-session bookmark. **A failed run keeps the bookmark**, so the same window is retried on the next trigger.
+- **Extraction**: triggered by `windowTurns` or idle → select the window → grep existing memories for dedup → one LLM decision → (when it lands on an existing file) a second LLM reconcile call that sees the file's numbered lines and answers with replace / delete / insert / append or noop; out-of-range lines, heavily shortened lines and mass deletions are rejected and fall back to append → write files → settle the catalog summary (one extra re-summarize call when needed) → advance the per-session bookmark. **A failed run keeps the bookmark**; however the current implementation resets the pending counter, so new messages must reach the trigger threshold again before a retry (see Known limits).
 - **Safety**: every file access goes through a containment boundary (relative paths only; `..`, absolute paths and symlink escapes are rejected at the executor).
 - **Concurrency**: all writes go through a serial queue with atomic tmp+rename replacement.
 
@@ -142,11 +152,11 @@ Details (design tradeoffs, incident notes, known deviations) live in [`IMPLEMENT
 |---|---|
 | Nothing happens after installing; the model has no memory tools | **Restart dsh**; check that `dsh plugin --profile web ls` lists the package and that it is in `dsh.profile.bundles` |
 | No memory-lite capsule in the header | Refresh the page; the slot lives in the header utilities row (order is configurable) |
-| The capsule is red | The last extraction failed: read the `note` of the last line in `~/.agent-memory/peers/<peer>/sessions/extraction.log` |
+| The capsule is red | The last extraction failed: read the `note` of the last line in `~/.agent-memory/sessions/extraction.log` |
 | Extraction never fires | Check, in order: extraction mode, window turns, message scope, max messages (0 = nothing is extracted) |
 | The log says `no configured model`, or the panel shows 已失效 (stale) | The extraction model was renamed or removed — pick another one |
 | Extraction is slow / always `parse-error-recovered` | Reasoning effort is eating the output budget: set it to off |
-| Memories land under the wrong peer | The peer derives from the session cwd; cwd-less sessions use `defaultPeer` (configurable) |
+| Memories land under an unexpected topic | Topics are written by what the tool/extractor passes (`remember(topic=…)`, create decisions, `privatePaths` forcing); check the catalog and the audit log |
 
 ## Uninstall
 
@@ -164,8 +174,19 @@ Your memories are not deleted: `~/.agent-memory` is left for you to keep or remo
 - No CLI / MCP entry point.
 - The browser half (indicator + settings page) needs the web profile's `connection` service; under a headless profile the plugin still loads (tools + extraction work) and simply has no browser surfaces.
 - Extraction quality depends on the model you pick; small models produce JSON that needs repair more often.
+- The settings-page Memory Vault has no create / delete / rename in v2.3.0; files over 256 KiB are read-only previews.
+- `ui.headerOrder` and `extraction.maxConcurrentRequests` are not wired yet (flagged as reserved in Settings).
+- After an extraction failure or an in-flight run the pending counter is reset, which can delay retries; with `includeDigest: false` the old digest stays in the checkpoint but is not sent to the model.
+- `privatePaths` now also blocks extraction merge/update into public files; `restrictedPaths` supports mid-path `/**/` and `**` globs.
 
 ## Changelog
+
+### v2.3.0 (2026-12-21)
+- **Settings-page Memory Vault**: new `/api/memory-files/list|read|save` RPCs and a "设置 | 记忆库" two-tab settings page; single-column list → detail with search / topic filter, safe Markdown preview (plain React elements, no `dangerouslySetInnerHTML`) and `<pre>` raw view; hand-edit whole raw Markdown plus a separate summary field (`keep` / `set`, clears `⚠stale`); `AGENTS.md` editable, `_index.md` read-only; SHA-256 revision CAS with reload-latest or `force` overwrite on conflict; pre-save `.history/` snapshots; 256 KiB per-file cap; **the manual editor is not gated by `hidePrivate` / restricted rules** (model-side gates unchanged).
+- **Store**: new `listVaultFiles` / `readVaultFile` / `saveVaultFile` (all inside the single `MutationQueue`, with a lock-free `applySummaryVerdictNow` extracted to avoid re-entrant deadlock); `resolve()` rejects `_index.md` and top-level topic-less paths; structural warnings never rewrite the body; `AGENTS.md` snapshots go to `.history/AGENTS.md/`.
+- **P0 security / compatibility fixes**: `matchPathPattern` resolves mid-pattern `/**/` and `**` with a single token pass (no more fail-open misses); `privatePaths` forcing now covers extraction merge/update; `applyExtraction` no longer returns early when booted with `mode: off` (hot-switching to incremental works); `extraction.includeDigest` wired; CJK `extractKeywords` uses 2-grams; invalid live config updates are caught; `remember` strips a trailing `.md` from the title; the reasoning-effort dropdown uses `selectedRoute` (fixes lost options with a custom route).
+- Tests 191 → 220 (new host vault/RPC, regression and client UI tests).
+- Compatibility: verified on DSH 0.3.0-rc.4 (Desktop).
 
 ### v2.2.0 (2026-12-13)
 - **Full dsh 0.3.0-rc.1 compatibility (backward compatible with dsh ≥ 0.1.5)**:

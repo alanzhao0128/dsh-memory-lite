@@ -29,6 +29,7 @@ import { applyForgetMemoryTool } from './tools/forget-memory.js'
 import { applyMemoryCatalogInjection } from './inject.js'
 import { applyExtraction } from './extract/index.js'
 import { createStatusTracker } from './status.js'
+import { memoryVaultRpcHandlers } from './rpc/memory-vault.js'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'dsh-memory-lite'
@@ -181,10 +182,14 @@ export function apply(ctx: Context, config: MemoryConfig = {}): void {
   installSettingsCompat(ctx, 'dsh-memory-lite', Config, unwrapConfig(config), {
     setSource: (get) => { source = get },
     onChange: () => {
-      const next = resolveConfig(source())
-      live = store === undefined
-        ? next
-        : { ...next, root: live.root }
+      try {
+        const next = resolveConfig(source())
+        live = store === undefined
+          ? next
+          : { ...next, root: live.root }
+      } catch (error) {
+        ctx.logger.warn('dsh-memory-lite: ignoring invalid config update: ' + String(error))
+      }
     },
   })
 
@@ -266,6 +271,13 @@ export function apply(ctx: Context, config: MemoryConfig = {}): void {
       })),
       'dsh-memory-lite: /api/memory-model-efforts/snapshot',
     )
+
+    for (const { endpoint, handler } of memoryVaultRpcHandlers(storeOf)) {
+      cctx.effect(
+        () => cctx.connection.fetch.register(rpcRoute(endpoint, (_ep, payload) => handler(payload))),
+        `dsh-memory-lite: /api/${endpoint}`,
+      )
+    }
   })
   ctx.logger.info(`dsh-memory-lite: unified vault enabled (root ${live.root}, extraction ${live.extraction.mode})`)
 }

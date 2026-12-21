@@ -9,7 +9,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -260,6 +260,149 @@ test('dsh >= 0.1.7 SettingsForms: disables auto-generated form and applies confi
 
       const afterSnap = await callRpc(connection, 'memory-status/snapshot', {}) as { value: { mode: string } }
       assert.equal(afterSnap.value.mode, 'incremental', 'mode must update to incremental following config-reload')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('booting with extraction.mode = off still attaches listeners so hot-switching to incremental triggers extraction', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-settings-off-to-inc-'))
+  try {
+    await access(PLUGIN_ENTRY, constants.F_OK)
+    const memoryRoot = join(cwd, 'memory')
+    const configPath = join(cwd, 'cordis.yml')
+    await writeFile(configPath, [
+      '- id: fake-session-data',
+      `  name: "${FAKE_SESSION_DATA_ENTRY}"`,
+      '- name: "@deepseek-ai/dsh-session-projection"',
+      '- name: "@deepseek-ai/dsh-system-prompt"',
+      '- name: "@deepseek-ai/dsh-tools"',
+      '- name: "@deepseek-ai/dsh-tool-registry-native"',
+      '- name: "@deepseek-ai/dsh-agent"',
+      '- name: "@deepseek-ai/dsh-llm"',
+      '- name: "@deepseek-ai/cordis-plugin-timer"',
+      '- id: fake-connection',
+      `  name: "${FAKE_CONNECTION_ENTRY}"`,
+      '- id: fake-settings',
+      `  name: "${FAKE_SETTINGS_ENTRY}"`,
+      '- id: memory-lite',
+      `  name: "${PLUGIN_ENTRY}"`,
+      '  config:',
+      `    root: ${memoryRoot}`,
+      '    extraction:',
+      '      mode: off',
+      '      windowTurns: 2',
+      '      messageScope:',
+      '        - user',
+      '',
+    ].join('\n'))
+    const ctx = await boot('dsh-memory-lite-off-to-inc-test', configPath, [], undefined, PROJECT_BASE_URL)
+    try {
+      const connection = ctx.get('connection') as FakeConnectionService
+      const settings = ctx.get('settings') as FakeSettingsProvider
+
+      let llmCalls = 0
+      ctx.on('llm/stream', () => {
+        llmCalls += 1
+        return (async function* () {
+          yield { type: 'text-delta', index: 0, text: '{"decision":"skip"}' }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        })()
+      })
+
+      const before = await callRpc(connection, 'memory-status/snapshot', {}) as { value: { mode: string } }
+      assert.equal(before.value.mode, 'off')
+
+      const events = [
+        { type: 'user/message', seq: 1, data: { content: [{ type: 'text', text: 'msg 1' }], role: 'user', id: 'u1', source: { kind: 'user' } } },
+        { type: 'user/message', seq: 2, data: { content: [{ type: 'text', text: 'msg 2' }], role: 'user', id: 'u2', source: { kind: 'user' } } },
+        { type: 'user/message', seq: 3, data: { content: [{ type: 'text', text: 'msg 3' }], role: 'user', id: 'u3', source: { kind: 'user' } } },
+        { type: 'user/message', seq: 4, data: { content: [{ type: 'text', text: 'msg 4' }], role: 'user', id: 'u4', source: { kind: 'user' } } },
+      ]
+      const sessionData = await (ctx as any).sessionData.create('session-hot-enable')
+      const session = {
+        id: 'session-hot-enable',
+        header: {},
+        events,
+        readonlyView: () => sessionData.readonlyView(),
+        requestHeader: () => ({ config: { provider: 'huoshan', model: 'deepseek-v4-flash' } }),
+      }
+
+      // While mode is off, events must not schedule extraction
+      ctx.emit('session/event', session, events[0])
+      ctx.emit('session/event', session, events[1])
+      await new Promise((r) => setTimeout(r, 150))
+      assert.equal(llmCalls, 0, 'no extraction while mode is off')
+
+      // Hot-switch mode from off -> incremental via settings without restart
+      await settings.update('dsh-memory-lite', { extraction: { mode: 'incremental' } })
+      const afterSwitch = await callRpc(connection, 'memory-status/snapshot', {}) as { value: { mode: string } }
+      assert.equal(afterSwitch.value.mode, 'incremental')
+
+      // Subsequent events must now trigger extraction through the already-attached listener
+      ctx.emit('session/event', session, events[2])
+      ctx.emit('session/event', session, events[3])
+      await new Promise((r) => setTimeout(r, 300))
+      assert.equal(llmCalls, 1, 'hot-switching from off to incremental must trigger extraction')
+
+      const checkpointText = await readFile(join(memoryRoot, 'sessions', 'session-hot-enable.json'), 'utf8')
+      const checkpoint = JSON.parse(checkpointText)
+      assert.equal(checkpoint.checkpoint.seq, 4)
+      assert.equal(checkpoint.audit.length, 1)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('invalid live config updates in onChange are caught and keep the previous valid live config', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-settings-invalid-live-'))
+  try {
+    await access(PLUGIN_ENTRY, constants.F_OK)
+    const memoryRoot = join(cwd, 'memory')
+    const configPath = join(cwd, 'cordis.yml')
+    await writeFile(configPath, [
+      '- id: fake-session-data',
+      `  name: "${FAKE_SESSION_DATA_ENTRY}"`,
+      '- name: "@deepseek-ai/dsh-session-projection"',
+      '- name: "@deepseek-ai/dsh-system-prompt"',
+      '- name: "@deepseek-ai/dsh-tools"',
+      '- name: "@deepseek-ai/dsh-tool-registry-native"',
+      '- name: "@deepseek-ai/dsh-agent"',
+      '- name: "@deepseek-ai/dsh-llm"',
+      '- name: "@deepseek-ai/cordis-plugin-timer"',
+      '- id: fake-connection',
+      `  name: "${FAKE_CONNECTION_ENTRY}"`,
+      '- id: fake-settings',
+      `  name: "${FAKE_SETTINGS_ENTRY}"`,
+      '- id: memory-lite',
+      `  name: "${PLUGIN_ENTRY}"`,
+      '  config:',
+      `    root: ${memoryRoot}`,
+      '',
+    ].join('\n'))
+    const ctx = await boot('dsh-memory-lite-invalid-live-test', configPath, [], undefined, PROJECT_BASE_URL)
+    try {
+      const connection = ctx.get('connection') as FakeConnectionService
+      const settings = ctx.get('settings') as FakeSettingsProvider
+
+      // Valid update first
+      await settings.update('dsh-memory-lite', { extraction: { mode: 'explicit_only' } })
+      const validSnap = await callRpc(connection, 'memory-status/snapshot', {}) as { value: { mode: string } }
+      assert.equal(validSnap.value.mode, 'explicit_only')
+
+      // Invalid update (slash in privacy.namespace) must not throw and must keep previous live config
+      await assert.doesNotReject(() => settings.update('dsh-memory-lite', { privacy: { namespace: 'bad/ns' } }))
+
+      const afterInvalidStatus = await callRpc(connection, 'memory-status/snapshot', {}) as { value: { mode: string } }
+      assert.equal(afterInvalidStatus.value.mode, 'explicit_only')
+      const afterInvalidVault = await callRpc(connection, 'memory-vault/snapshot', {}) as { value: { privacy: { namespace: string } } }
+      assert.equal(afterInvalidVault.value.privacy.namespace, 'private')
     } finally {
       await ctx.fiber.dispose()
     }

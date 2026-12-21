@@ -74,7 +74,7 @@ export function applyRememberTool(ctx: Context, deps: MemoryDeps): void {
         topic = trust.forcedPrivateTopic
       }
 
-      const title = args.title.trim()
+      const title = args.title.trim().replace(/\.md$/i, '').trim()
       if (title === '') throw new Error('title must be a non-empty string')
       const content = normalizeContent(args.content)
       if (content === '') throw new Error('content must be a non-empty string')

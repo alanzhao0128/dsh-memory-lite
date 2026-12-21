@@ -205,3 +205,23 @@ test('remember keeps the privacy gates: restricted private topics throw, forced 
     await rm(restricted.root, { recursive: true, force: true })
   }
 })
+
+test('remember strips a trailing .md from title and rejects bare .md titles', async () => {
+  const h = await makeHarness()
+  try {
+    const res1 = await h.remember({ topic: 'dev', title: 'officecli 说明.md', content: '官方原版', summary: 'officecli note' })
+    assert.equal(res1.path, 'dev/officecli-说明.md')
+    assert.match(await file(h, 'dev/officecli-说明.md'), /^# officecli 说明\n/)
+
+    const res2 = await h.remember({ topic: 'dev', title: 'Notes.MD', content: 'case insensitive', summary: 'notes summary' })
+    assert.equal(res2.path, 'dev/notes.md')
+    assert.match(await file(h, 'dev/notes.md'), /^# Notes\n/)
+
+    await assert.rejects(
+      h.remember({ topic: 'dev', title: '  .md  ', content: 'x', summary: 's' }),
+      /title must be a non-empty string/,
+    )
+  } finally {
+    await rm(h.root, { recursive: true, force: true })
+  }
+})

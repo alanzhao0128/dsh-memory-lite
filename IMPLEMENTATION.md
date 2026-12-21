@@ -1097,3 +1097,71 @@ fake-connection，断言五个工具仍注册且 `connection` 确实不存在。
 ### 26.7 测试
 新增 `tests/summary.test.ts`（解析器 / 三个 store 方法 / 队列串行）、`tests/tools-summary.test.ts`（两个工具的写前校验、keep/set、渲染行、restricted 拦截）；`memory-hygiene` / `extract-reconcile-boot` / `extract-boot` / `boot` 同步更新：缺 summary → 额外一次重摘要调用、重摘要失败 → `⚠stale` 且正文 patch 仍正确。
 
+---
+
+## 27. v2.3.0 — 设置页「记忆库」+ P0 审查修复（2026-12-21）
+
+### 27.1 需求与 Alan 拍板
+- 设置页增加记忆文件浏览/预览/手动编辑。
+- 一期只做「浏览 + 预览 + 编辑**已有**文件」；**不做新建/删除/重命名**（无 create/delete RPC）。
+- 编辑 = **整篇 raw Markdown**（不重排、不 bullet 化）+ 独立「目录摘要」输入（`keep` 或 `set` → 更新 `_index.md` 并清 `⚠stale`）。
+- `AGENTS.md`（全局宪章）**可读可写**；`_index.md` 只读预览。
+- **手动编辑端不受 `hidePrivate` / `restrictedProviders` / `restrictedPaths` 约束**（手动编辑方对记忆内容有最高权限）；模型侧（L0 注入、5 个工具、后台提取）门控不变。`/api/memory-vault/snapshot` 不过滤 private 是预期行为，不改。
+- 前端在设置页内做「设置 | 记忆库」双 Tab、单栏 Master-Detail：DSH 0.3.0-rc.4 的 `SettingsRoot.module.css` 面板固定 824px（nav 212px + options 左右 24px），内容区最多约 564px，放不下双栏。
+
+### 27.2 RPC 契约（`/api/memory-files/*`，沿用 `rpcRoute` 信封）
+- 成功 `{ ok: true, value }`；失败 `{ ok: false, error: { code, message, details } }`（不 throw；throw 会被 `rpcRoute` 转成 `gateway/internal`）。
+- 错误码：`memory/invalid-path | memory/forbidden | memory/not-found | memory/too-large | memory/conflict | memory/invalid-payload | memory/read-only`。
+- **`list`** payload `{ topic?, limit? }` → `{ charter: MetaFile|null, index: MetaFile|null, files: [{ path, topic, isPrivate, summary, indexed, stale, sizeBytes, mtimeMs }], total }`（磁盘扫描为准，含孤儿 `indexed:false`；limit 上限 2000；不读正文、不过滤 private）。
+- **`read`** payload `{ path }` → `{ path, kind:'memory'|'charter'|'index', content, revision:'sha256:<hex>', mtimeMs, sizeBytes, editable, truncated, topic?, isPrivate?, indexed?, summary?, stale?, warnings? }`。`AGENTS.md` 可编辑；`_index.md` editable:false；>256 KiB 截断（UTF-8 边界安全）并 `editable:false`。
+- **`save`** payload `{ path, content, expectedRevision, force?, summary? }` → `{ path, revision, mtimeMs, sizeBytes, archived, summary?: { before?, after, action }, warnings }`。
+  - memory 保存必须带 `summary`（`{kind:'keep'}` 或 `{kind:'set', text}`，`set` 走 `parseSummaryField`）；`AGENTS.md` 不带 summary；`_index.md` 返回 `memory/read-only`。
+  - `expectedRevision` = 磁盘原始字节 sha256；不匹配且非 `force` → `memory/conflict`（`details: {revision, mtimeMs}`），不写盘、不归档；`force:true` 仍先归档远端。
+  - raw：CRLF/CR→LF，非空补尾 `\n`，其余原样；内容实际变化才 archiver。charter 也归档到 `<root>/.history/AGENTS.md/<stamp>.md`。
+  - 结构 warnings（只提示不改写）：缺 H1/缺 `## Current`/空 Current/重复 `## Current`/`## History`/`## Related`（重复用原文正则扫描计数；`parseMemoryFile` 的 `sections.set` 会静默覆盖重复段）。
+- 挂载：`src/index.ts` 的 `ctx.inject(['connection'], ...)` 中循环注册 `memoryVaultRpcHandlers(storeOf)`；handler 在 `src/rpc/memory-vault.ts`。
+
+### 27.3 Store（`src/memory-store.ts`）
+- `listVaultFiles(opts?)` / `readVaultFile(rawPath)` / `saveVaultFile(rawPath, opts)`；均 `UNRESTRICTED_TRUST` 语义。
+- `saveVaultFile` 在**一次 `queue.enqueue` 回调**内完成 resolve → 读旧文/算 revision → 校验 → 归档 → `writeFileAtomic` → 摘要更新；抽出无锁 `applySummaryVerdictNow`（`applySummaryVerdict` 只是它的入队包装），避免 `MutationQueue` 重入死锁。
+- `resolve()` 现拒绝：basename `_index.md`（任意子目录）、不够 `<topic>/x.md` 的顶层路径、`private/x.md`（缺 subtopic）；模型工具与提取因此无法读写删 `_index.md`/顶层文件。`_index.md` 预览与 `AGENTS.md` 走 vault 专用方法，不经 `resolve()` 对模型的拒绝逻辑。
+- `archiveSnapshot` 返回 `Promise<boolean>`；`sha256Revision`、`inspectMemoryStructure`、`MemoryVaultError`、`MAX_VAULT_FILE_BYTES=256 KiB`、`MAX_VAULT_LIST_FILES=2000` 导出。
+
+### 27.4 前端（`lib/client.js`，手写 classic-script，无新增 require）
+- `SettingsPage` 顶部双 Tab（`role=tab`，默认设置）；新 `MemoryVaultView` 单栏列表↔详情：搜索/主题筛选、`AGENTS.md`+`_index.md` 置顶、按 topic 分组、徽标 private/⚠stale/未索引、大小/mtime。
+- 详情：预览（`MarkdownPreview` / `renderMarkdown` 纯 React 元素：标题/列表/代码块/行内 code/粗斜体/引用/分隔线；链接仅 http(s)，`rel=noopener noreferrer`；**无 `dangerouslySetInnerHTML`**）｜原文 `<pre>`｜编辑（`<textarea>` + memory 的摘要输入）。`_index.md`/截断文件无编辑按钮。
+- 保存 payload：`{ path, content, expectedRevision, summary? }`（摘要为空或未变 → keep；改了 → set；AGENTS 不带）；成功更新 revision/size/mtime/summary/warnings 并静默刷新列表；`memory/conflict` → 冲突条「重新加载最新 / 强制覆盖（force:true）」。
+- 脏态：返回/切文件/切 Tab 内联确认条（非 `window.confirm`）；编辑器 `Cmd/Ctrl+S` 保存、`Esc` 退出或确认。
+- 顺手修 bug：`FieldRow` 取 effort 选项时原来用当前字段 `value`（effort 值）当 route → 改为 `selectedRoute`（自定义 route 下选项不再丢、失效告警恢复）。
+- `exports.__test` 额外暴露纯函数供测试（`apply`/`inject` 不变）。
+
+### 27.5 P0 修复（同版本）
+1. `_index.md`/顶层路径绕过（见 27.3）。
+2. `matchPathPattern` 改单次 token 替换 `/\/\*\*\/|\*\*|\*/g`：修复中段 `/**/` 生成的 `.*` 被最后 `*` 规则改写成 `.[^/]*` 的漏匹配（当前 profile 各类模式都以 `/**` 结尾、当时未触发，属潜在 fail-open）。
+3. `privatePaths` 强制归私覆盖 merge/update：`forcedPrivateTopic` 且目标非 private → 返回 `{ path, applied:'skip' }`（不写公开文件）。
+4. `applyExtraction` 去掉顶部 `mode==='off'` 早退；监听始终挂，各入口检查 incremental（设置热切 off→incremental 生效）。
+5. `extraction.includeDigest` 接线：false 时不传 digest 给 prompt、不 `rollDigest`（旧 digest 字段保留但不使用）。
+6. `extractKeywords` 中文改连续 CJK 片段 2-gram（过滤含单字停用字符组合）；拉丁词规则不变。
+7. `onChange` 的 `resolveConfig` try/catch，非法配置保留旧 live 并 warn。
+8. `remember` title 剥末尾 `.md`（纯 `.md` 拒绝）。
+9. （review 顺带）`lib/client.js` 的旧提示（`peers/{peer}/sessions/...`、`ui.headerOrder` 文案）同步更新；`ui.headerOrder` 文案改为「预留字段，当前未接线（固定 order: -20）」。
+
+### 27.6 暂缓/未改（仍为已知限制）
+- `ui.headerOrder` 未接线（指示器固定 `order: -20`）。
+- `pending` 在失败/in-flight 后被清零的语义未改（失败不推进 checkpoint.seq，但要新消息再次达到阈值/idle 有 pending 才重试）。
+- `extraction.maxConcurrentRequests` 仍未接线（仅每会话 inFlight）。
+- `create`/`remember` 的 TOCTOU 竞态仍在（IMPLEMENTATION §13.2 #17）。
+- `/api/memory-vault/snapshot` 的 hidePrivate 行为保持（设置页看全部，Alan 拍板）。
+- memory/charter 的 `archiveSnapshot` 用 `<ISO-ms>.md`，同毫秒连续两次归档会覆盖同一快照文件（人工保存几乎不可能撞）。
+
+### 27.7 测试（本轮后 220 个）
+- 新增 `tests/memory-vault.test.ts`（store list/read/save：charter/index/孤儿/stale/revision/穿越与 symlink/256 KiB 截断/CAS/force/归档/摘要 keep/set/清 stale/结构 warnings/并发 patchCurrent/hidePrivate 不影响/RPC 校验与 boot+FakeConnection）。
+- 新增 `tests/memory-vault-client.test.ts`（迷你 React runtime：双 Tab/列表/搜索、read→preview/raw/edit→save（set/keep、revision 更新）、conflict 两按钮、AGENTS/_index/截断只读、脏态/Esc/Cmd+S、Markdown 安全、FieldRow selectedRoute 回归）。
+- 回归补丁：`memory-store.test.ts`（_index/顶层/裸 private/symlink）、`privacy-and-vault.test.ts`（中段 glob、privatePaths merge/update skip）、`extract-boot.test.ts`（includeDigest=false、CJK 2-gram）、`settings-boot.test.ts`（初始 mode:off 热切 incremental 真触发；非法热配置不抛）、`tools-summary.test.ts`（remember 剥 .md）。
+- 结果：`npm run build` 0 错，`npx tsc -p tsconfig.json --noEmit` 0 错，`npm test` 220/220 通过（2026-12-21）。
+- `lib/client.js` 不在 tsc 内，用 `node --check lib/client.js` 与 client 测试守护。
+
+### 27.8 发布
+- 版本 2.3.0（package.json/package-lock）；README.md / README.en.md / IMPLEMENTATION.md 同步（清掉 peers/sharing/1200 tokens 等过期段落）；CHANGELOG 写入 README 顶部。
+- 实际发布与 desktop profile 升级/重启/真机验收见后续（由主会话执行）。
+

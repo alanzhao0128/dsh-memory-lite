@@ -101,7 +101,6 @@ async function sessionEvents(session: ExtractionSessionLike): Promise<readonly {
 /** Register the extraction channel for the lifetime of `ctx`. */
 export function applyExtraction(ctx: Context, deps: MemoryDeps, tracker: StatusTracker): void {
   const ext = () => deps.config().extraction
-  if (ext().mode === 'off') return
 
   const states = new Map<string, ExtractionState>()
 
@@ -126,6 +125,7 @@ export function applyExtraction(ctx: Context, deps: MemoryDeps, tracker: StatusT
     state.idleDispose?.()
     state.idleDispose = null
     state.idleDispose = ctx.timeout(() => {
+      if (ext().mode !== 'incremental') return
       if (shouldExtractIdle(state.pending)) maybeSchedule(session, state)
     }, ext().idleTimeoutMin * 60_000)
   }
@@ -138,6 +138,7 @@ export function applyExtraction(ctx: Context, deps: MemoryDeps, tracker: StatusT
   }
 
   ctx.on('session/event', (session, event) => {
+    if (ext().mode !== 'incremental') return
     if (session.header.origin === 'subagent') return
     if (!countsTowardExtraction(event, ext().messageScope)) return
     const state = stateOf(session)
@@ -147,6 +148,7 @@ export function applyExtraction(ctx: Context, deps: MemoryDeps, tracker: StatusT
   })
 
   ctx.on('agent/turn-stopping', ({ agent }) => {
+    if (ext().mode !== 'incremental') return
     if (!ext().turnStoppingTrigger) return
     const session = agent.session
     if (session.header.origin === 'subagent') return
@@ -157,6 +159,7 @@ export function applyExtraction(ctx: Context, deps: MemoryDeps, tracker: StatusT
   })
 
   ctx.on('session/flush', (session) => {
+    if (ext().mode !== 'incremental') return
     if (!ext().flushTrigger) return
     if (session.header.origin === 'subagent') return
     const state = stateOf(session)
@@ -264,7 +267,7 @@ export async function extractOnce(
     privateNamespace: config.privacy.namespace,
   })
   const user = buildExtractionUser(
-    state.checkpoint.digest === '' ? undefined : state.checkpoint.digest,
+    ext.includeDigest && state.checkpoint.digest !== '' ? state.checkpoint.digest : undefined,
     windowText,
     indexEntries,
     hits,
@@ -415,7 +418,9 @@ export async function extractOnce(
     if (topic !== '') void deps.affinity?.record(session.header.cwd, topic)
   }
 
-  const digest = rollDigest(state.checkpoint.digest, windowText, DIGEST_MAX_TOKENS)
+  const digest = ext.includeDigest
+    ? rollDigest(state.checkpoint.digest, windowText, DIGEST_MAX_TOKENS)
+    : undefined
   await recordRun(
     rc,
     recovered ? 'parse-error-recovered' : undefined,
@@ -632,15 +637,23 @@ export async function applyDecisionDetailed(
     if (trust.restricted && isPrivatePath(path, ns)) {
       return { path, applied: 'skip' }
     }
+    if (!trust.restricted && trust.forcedPrivateTopic !== undefined && !isPrivatePath(path, ns)) {
+      return { path, applied: 'skip' }
+    }
     // Verify write permission early so illegal paths never slip through.
+    let resolvedRel: string
     try {
-      await store.resolve(path, { write: true, trust })
+      resolvedRel = (await store.resolve(path, { write: true, trust })).rel
     } catch (error) {
       if (error instanceof MemoryPathError && trust.restricted) {
         return { path, applied: 'skip' }
       }
       throw error
     }
+    if (!trust.restricted && trust.forcedPrivateTopic !== undefined && !isPrivatePath(resolvedRel, ns)) {
+      return { path: resolvedRel, applied: 'skip' }
+    }
+    path = resolvedRel
   }
 
   const exists = await store.fileExists(path, trust).catch(() => false)
@@ -831,7 +844,7 @@ function addUsage(
   metrics.cacheWriteTokens += call.cacheWriteTokens
 }
 
-/** Light keyword heuristic: frequent Latin words and CJK characters. */
+/** Light keyword heuristic: frequent Latin words and CJK bigrams. */
 export function extractKeywords(text: string, max: number): string[] {
   const counts = new Map<string, number>()
   const bump = (token: string): void => {
@@ -839,8 +852,13 @@ export function extractKeywords(text: string, max: number): string[] {
     counts.set(token, (counts.get(token) ?? 0) + 1)
   }
   for (const word of text.toLowerCase().match(/[a-z0-9]{2,}/g) ?? []) bump(word)
-  for (const ch of text) {
-    if (/[\u4e00-\u9fff]/.test(ch)) bump(ch)
+  for (const run of text.match(/[\u4e00-\u9fff]+/g) ?? []) {
+    for (let i = 0; i < run.length - 1; i += 1) {
+      const a = run[i]!
+      const b = run[i + 1]!
+      if (STOP_WORDS.has(a) || STOP_WORDS.has(b)) continue
+      bump(a + b)
+    }
   }
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))

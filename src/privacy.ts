@@ -57,10 +57,11 @@ export function matchPathPattern(cwd: string, pattern: string, platform: NodeJS.
   }
   const trailingGlobstar = normPattern.endsWith('/**')
   const core = trailingGlobstar ? normPattern.slice(0, -3) : normPattern
-  const escaped = escapeRegexExceptStar(core)
-    .replaceAll('/**/', '(?:/.*)?/')
-    .replaceAll('**', '.*')
-    .replaceAll('*', '[^/]*')
+  const escaped = escapeRegexExceptStar(core).replace(/\/\*\*\/|\*\*|\*/g, (token) => {
+    if (token === '/**/') return '(?:/.*)?/'
+    if (token === '**') return '.*'
+    return '[^/]*'
+  })
   const suffix = trailingGlobstar ? '(?:/.*)?' : ''
   return new RegExp(`^${escaped}${suffix}$`, win ? 'i' : '').test(normCwd)
 }
