@@ -20,7 +20,7 @@ export function applyUpdateMemoryTool(ctx: Context, deps: MemoryDeps): void {
     host: 'independent',
     description: "Replace a memory's current content with new content; the previous file is archived (History keeps a one-line note). Use when a memory is outdated or contradicts new facts.",
     parameters: {
-      path: { type: 'string', required: true, description: 'Memory file path from the catalog, e.g. infra/cpa.md or private/health/checkup.md.' },
+      path: { type: 'string', required: true, description: 'Memory file path from the catalog, e.g. infra/nginx.md or private/health/checkup.md.' },
       content: { type: 'string', required: true, description: 'The new current content of the memory.' },
       summary: {
         type: 'string',

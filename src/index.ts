@@ -7,6 +7,8 @@
  * - Hard trust-boundary gate (`privacy`): hides and blocks `private/` when
  *   `hidePrivate` is on, or when the session/extractor uses a restricted
  *   provider or restricted working directory.
+ * - User-triggered organizing (`organize_memory`) with drafts, a confirmation
+ *   card, batch backups, and rollback; only where `userQuestions` exists.
  * - Five model-facing tools + background incremental extraction with reconcile.
  * @module dsh-memory-lite
  */
@@ -26,6 +28,8 @@ import { applySearchMemoryTool } from './tools/search-memory.js'
 import { applyRememberTool } from './tools/remember.js'
 import { applyUpdateMemoryTool } from './tools/update-memory.js'
 import { applyForgetMemoryTool } from './tools/forget-memory.js'
+import { applyOrganizeMemoryTool } from './tools/organize-memory.js'
+import { OrganizeEngine } from './organize/engine.js'
 import { applyMemoryCatalogInjection } from './inject.js'
 import { applyExtraction } from './extract/index.js'
 import { createStatusTracker } from './status.js'
@@ -145,11 +149,13 @@ export function apply(ctx: Context, config: MemoryConfig = {}): void {
   // after settings seed loads); `history` and `privacy` resolve live.
   let store: MemoryStore | undefined
   let affinity: TopicAffinityStore | undefined
+  let organize: OrganizeEngine | undefined
   const storeOf = (): MemoryStore => (store ??= new MemoryStore(
     live.root,
     () => live.history,
     () => live.privacy.namespace,
   ))
+  const organizeOf = (): OrganizeEngine => (organize ??= new OrganizeEngine(storeOf()))
   const affinityOf = (): TopicAffinityStore => (affinity ??= new TopicAffinityStore(live.root))
 
   const defaultModel = (): { provider: string; model: string; reasoningEffort?: string } => {
@@ -166,6 +172,7 @@ export function apply(ctx: Context, config: MemoryConfig = {}): void {
     config: () => live,
     get store() { return storeOf() },
     get affinity() { return affinityOf() },
+    get organize() { return organizeOf() },
     defaultModel,
   }
 
@@ -174,6 +181,7 @@ export function apply(ctx: Context, config: MemoryConfig = {}): void {
   applyRememberTool(ctx, deps)
   applyUpdateMemoryTool(ctx, deps)
   applyForgetMemoryTool(ctx, deps)
+  applyOrganizeMemoryTool(ctx, deps, organizeOf)
   applyMemoryCatalogInjection(ctx, deps, readTool)
   const tracker = createStatusTracker()
   applyExtraction(ctx, deps, tracker)

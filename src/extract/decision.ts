@@ -12,7 +12,7 @@ export type ExtractionDecisionKind = 'create' | 'merge' | 'update' | 'skip'
 
 export interface CreateDecision {
   readonly kind: 'create'
-  /** Owning topic directory (e.g. `preferences`, `infra`, `g7`, `private/health`). */
+  /** Owning topic directory (e.g. `preferences`, `infra`, `work`, `private/health`). */
   readonly topic: string
   readonly title: string
   readonly content: string

@@ -11,9 +11,9 @@ export const DEFAULT_PRIVATE_NAMESPACE = 'private'
 
 /** One L0 index entry: a memory file, its owning topic, and its one-line summary. */
 export interface IndexEntry {
-  /** Owning topic directory relative to memories root, e.g. `infra`, `g7`, `private/health`. */
+  /** Owning topic directory relative to memories root, e.g. `infra`, `work`, `private/health`. */
   readonly topic: string
-  /** Memory file path relative to `<root>/memories/`, e.g. `infra/cpa.md` or `private/health/checkup.md`. */
+  /** Memory file path relative to `<root>/memories/`, e.g. `infra/nginx.md` or `private/health/checkup.md`. */
   readonly path: string
   /** One-line summary rendered in the L0 catalog. */
   readonly summary: string

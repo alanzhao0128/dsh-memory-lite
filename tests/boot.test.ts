@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { boot } from '@deepseek-ai/dsh-app-boot'
+import { MemoryStore } from '../src/memory-store.js'
 
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), '../..')
 const PROJECT_BASE_URL = pathToFileURL(PROJECT_ROOT).href + '/'
@@ -65,6 +66,7 @@ test('boots through the Loader and registers the five memory tools', async () =>
         assert.ok(tool, `expected tool ${name}`)
         assert.equal(tool.name, name)
       }
+      assert.equal(tools.get('organize_memory'), undefined, 'no confirmation channel, no organizing')
       // The write tools must demand a catalog-summary judgement (a line or "keep").
       for (const name of ['remember', 'update_memory']) {
         const parameters = tools.get(name)!.parameters as { required?: readonly string[]; properties?: Record<string, { type?: string }> }
@@ -136,6 +138,36 @@ test('activates without the web-only connection service (headless profile)', asy
       for (const name of ['read_memory', 'search_memory', 'remember', 'update_memory', 'forget_memory']) {
         assert.ok(tools.get(name), `expected tool ${name} without connection`)
       }
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('organize_memory registers once the host offers userQuestions, and asks through it', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-memory-boot-organize-'))
+  try {
+    const configPath = join(cwd, 'cordis.yml')
+    const fake = join(PROJECT_ROOT, 'tests', 'fixtures', 'fake-user-questions.ts')
+    const rows = configRows(join(cwd, 'memory'), ['    organize:', '      verification: remote', '      instructions: only look at a.example'])
+    await writeFile(configPath, [...rows, '- id: fake-user-questions', `  name: "${fake}"`, ''].join('\n'))
+    const ctx = await boot('dsh-memory-lite-test', configPath, [], undefined, PROJECT_BASE_URL)
+    try {
+      const tool = ctx.get('tools')!.get('organize_memory') as any
+      assert.ok(tool, 'registered')
+      const exec = { signal: new AbortController().signal }
+      const scan = (await tool.execute({ action: 'scan' }, exec)).text as string
+      assert.match(scan, /REMOTE/)
+      assert.match(scan, /# User rules\nonly look at a\.example/)
+      const store = new MemoryStore(join(cwd, 'memory'))
+      await store.writeNewMemory('dev/a.md', 'A', 'one\ntwo')
+      const batch = /^Batch: (\S+)/.exec((await tool.execute({ action: 'scan', scope: 'all' }, exec)).text)![1]
+      await tool.execute({ action: 'propose', batch, kind: 'rewrite', paths: ['dev/a.md'], content: '- one', summary: 'a', changes: [{ type: 'verbose', note: 'n' }] }, exec)
+      const applied = (await tool.execute({ action: 'apply', batch, items: [1] }, exec)).text as string
+      assert.match(applied, /applied/)
+      assert.match((await store.readFile('dev/a.md')).content, /## Current\n- one\n/)
     } finally {
       await ctx.fiber.dispose()
     }

@@ -218,6 +218,11 @@ export async function extractOnce(
   const config = deps.config()
   const ext = config.extraction
   const store = deps.store
+  // An organizing conversation quotes the very facts it removes; extracting it would bring them back.
+  if (await deps.organize?.isOrganizingSession(session.id) === true) {
+    state.pending = 0
+    return
+  }
   if (state.checkpoint.checkpoint.seq === 0 && state.checkpoint.audit.length === 0) {
     const raw = await store.readSessionCheckpoint(session.id)
     if (raw !== undefined) state.checkpoint = parseCheckpoint(raw)

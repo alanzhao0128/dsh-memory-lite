@@ -37,8 +37,8 @@ export function extractionSystem(opts: ExtractionSystemOptions = {}): string {
         '- Choose the owning topic by SUBJECT, not by folder name.',
         '- Reuse an existing topic from the vault whenever possible; put one-off technical lessons in "dev" (or the closest existing topic). NEVER invent a new topic for a single isolated fact.',
         `- Use "preferences" ONLY for universal cross-topic user preferences.`,
-        `- Use "${ns}/<subtopic>" (e.g. "${ns}/health", "${ns}/insurance", "${ns}/family", "${ns}/quant") for sensitive personal facts: medical/health records, insurance policies, family members, personal finances, or live trading strategies/balances.`,
-        `- Legal topic shapes: single segment ("infra", "dsh", "g7", "video", "dev", "preferences") OR "${ns}/<subtopic>". Never deeper than 2 levels.`,
+        `- Use "${ns}/<subtopic>" (e.g. "${ns}/health", "${ns}/insurance", "${ns}/family", "${ns}/finance") for sensitive personal facts: medical/health records, insurance policies, family members, personal finances, investments, or account balances.`,
+        `- Legal topic shapes: single segment ("infra", "dev", "work", "preferences") OR "${ns}/<subtopic>". Never deeper than 2 levels.`,
       ]
 
   return [
@@ -61,7 +61,7 @@ export function extractionSystem(opts: ExtractionSystemOptions = {}): string {
     '- Only record facts that represent lasting user preferences, permanent server/network/proxy infrastructure facts, API quota models, domain knowledge, or core boundaries.',
     '',
     'Gate 3: Aggressive Merge over Create',
-    '- NEVER create a fragmented, single-bullet file. If a fact relates to an existing topic file (e.g. CPA proxy, Flow2API, server norms, G7 gateway), it MUST be merged into that file.',
+    '- NEVER create a fragmented, single-bullet file. If a fact relates to an existing topic file (e.g. a service, a server, a project, a tool), it MUST be merged into that file.',
     '',
     'NOT WORTH REMEMBERING — do not create/merge/update for these; prefer skip:',
     '1. Debugging/implementation process (paths, line numbers, error messages, fix steps, rename chores): record only if the lesson is reusable for future tasks; one-off -> skip.',
@@ -95,7 +95,7 @@ export function extractionSystem(opts: ExtractionSystemOptions = {}): string {
     '- Your entire reply must be exactly one JSON object and nothing else.',
     '- No prose, no explanation, no markdown, no code fences, no trailing period.',
     '- The JSON must be valid, balanced, and use half-width braces and quotes.',
-    '- Path values must be relative .md paths inside the memory vault (e.g. infra/cpa.md or preferences/mac.md).',
+    '- Path values must be relative .md paths inside the memory vault (e.g. infra/nginx.md or preferences/editor.md).',
     '- topic is required only for create.',
   ].join('\n')
 }

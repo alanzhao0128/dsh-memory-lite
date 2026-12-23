@@ -236,6 +236,27 @@ export interface SearchMatch {
   readonly line: string
 }
 
+/**
+ * Lock-holding file and index primitives handed to {@link MemoryStore.runExclusive}.
+ * Every path passes the same containment and trust checks as the tools.
+ */
+export interface VaultTransaction {
+  /** Canonical relative form of a memory path; throws when it is malformed or not accessible. */
+  normalize(relPath: string): Promise<string>
+  /** Raw file text, or `undefined` when the file does not exist. */
+  read(relPath: string): Promise<string | undefined>
+  write(relPath: string, content: string): Promise<void>
+  /** Move a file into the dated `.trash/` directory. */
+  trash(relPath: string): Promise<void>
+  /** Delete a file outright; only for files this plugin created and can recreate. */
+  remove(relPath: string): Promise<void>
+  /** All visible memory files (relative paths). */
+  list(): Promise<string[]>
+  readIndex(): Promise<IndexEntry[]>
+  /** Set (string) or drop (undefined) index summaries for the given paths; other entries are untouched. */
+  setSummaries(changes: ReadonlyMap<string, string | undefined>): Promise<void>
+}
+
 /** Options for {@link MemoryStore.search}. */
 export interface SearchOptions {
   readonly topic?: string
@@ -608,7 +629,7 @@ export class MemoryStore {
   }
 
   /** Append one entry (when given) to a History body, then enforce the retention cap. */
-  private pushHistory(history: string, entry?: string): string {
+  pushHistory(history: string, entry?: string): string {
     const entries = history === '' ? [] : history.split(/\n(?=- )/)
     if (entry !== undefined) entries.push(entry)
     const { maxEntries, entryMaxChars } = this.history
@@ -709,16 +730,72 @@ export class MemoryStore {
     }).catch(() => {})
   }
 
+  /** Directory holding organize batches (drafts, backups, manifests). */
+  organizeDir(): string {
+    return join(this.root, '.organize')
+  }
+
+  /**
+   * Run a multi-file operation while holding the write queue, so no tool call
+   * or background extraction interleaves. `op` must only touch the vault
+   * through the transaction (the queued methods would deadlock).
+   */
+  runExclusive<T>(trust: TrustContext, op: (tx: VaultTransaction) => Promise<T>): Promise<T> {
+    const tx: VaultTransaction = {
+      normalize: async relPath => (await this.resolve(relPath, { write: true, trust })).rel,
+      read: async (relPath) => {
+        const { abs } = await this.resolve(relPath, { trust })
+        try {
+          return await readFileNode(abs, 'utf8')
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+          throw error
+        }
+      },
+      write: (relPath, content) => this.writeNow(relPath, content, trust),
+      trash: relPath => this.softDeleteNow(relPath, trust),
+      remove: async (relPath) => {
+        const { abs } = await this.resolve(relPath, { write: true, trust })
+        await unlink(abs)
+      },
+      list: async () => {
+        const memories = this.memoriesRoot()
+        await ensureDir(memories)
+        const found: string[] = []
+        await this.walkMarkdown(memories, memories, trust, async (_abs, rel) => {
+          const depth = rel.split('/').length
+          if (depth >= (isPrivatePath(rel, this.privateNamespace) ? 3 : 2)) found.push(rel)
+        })
+        return found.sort()
+      },
+      readIndex: () => this.readIndex(trust),
+      setSummaries: async (changes) => {
+        for (const path of changes.keys()) await this.resolve(path, { write: true, trust })
+        const next = (await this.readIndexRaw()).filter(entry => !changes.has(entry.path))
+        for (const [path, summary] of changes) {
+          if (summary !== undefined) next.push({ topic: topicOfPath(path), path, summary })
+        }
+        await this.writeIndexNow(next)
+      },
+    }
+    return this.queue.enqueue(() => op(tx))
+  }
+
   /** Soft-delete: move the file under `<root>/.trash/<date>/`, never overwriting. */
   softDelete(relPath: string, trust: TrustContext = UNRESTRICTED_TRUST): Promise<void> {
-    return this.queue.enqueue(async () => {
-      const { abs, rel } = await this.resolve(relPath, { write: true, trust })
-      const day = new Date().toISOString().slice(0, 10)
-      const destDir = join(this.trashDir(), day)
-      await ensureDir(destDir)
-      const dest = join(destDir, `${basename(rel)}.${Date.now().toString(36)}`)
-      await rename(abs, dest)
-    })
+    return this.queue.enqueue(() => this.softDeleteNow(relPath, trust))
+  }
+
+  private async softDeleteNow(relPath: string, trust: TrustContext): Promise<void> {
+    const { abs, rel } = await this.resolve(relPath, { write: true, trust })
+    const day = new Date().toISOString().slice(0, 10)
+    const destDir = join(this.trashDir(), day)
+    await ensureDir(destDir)
+    const base = join(destDir, `${basename(rel)}.${Date.now().toString(36)}`)
+    let dest = base
+    // Same-named files from different topics can land in the same millisecond.
+    for (let n = 1; await stat(dest).then(() => true, () => false); n += 1) dest = `${base}-${n}`
+    await rename(abs, dest)
   }
 
   /** Parse the full on-disk `_index.md` unfiltered (internal). */

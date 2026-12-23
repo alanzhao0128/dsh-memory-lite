@@ -22,7 +22,7 @@ export const DEFAULT_HEADER_ORDER = -1
 
 /** One optional safety-net path rule forcing writes/extractions under `pattern` into a private topic. */
 export interface PrivatePathRule {
-  /** Path glob pattern (~ expanded), e.g. `~/Documents/健康分析/**`. */
+  /** Path glob pattern (~ expanded), e.g. `~/Documents/health/**`. */
   pattern: string
   /** Target private topic, e.g. `private/health`. */
   topic: string
@@ -126,6 +126,17 @@ export interface ExtractionConfig {
   reconcileMaxBytes: number
 }
 
+/** How far an organize run may go to check memories against reality. */
+export type OrganizeVerification = 'off' | 'local' | 'remote'
+
+/** User-triggered memory tidying (`organize_memory`). */
+export interface OrganizeConfig {
+  /** off = text only; local = files and commands on this machine; remote = also read-only access to remote systems. Defaults to local. */
+  verification: OrganizeVerification
+  /** Free-form user rules handed verbatim to the organizing session (reachable hosts, forbidden probes, …). Defaults to ''. */
+  instructions: string
+}
+
 /** Raw plugin configuration as written in cordis.yml; every field optional. */
 export interface MemoryConfig {
   root?: string
@@ -134,6 +145,7 @@ export interface MemoryConfig {
   tools?: Partial<ToolsConfig>
   extraction?: Partial<ExtractionConfig>
   history?: Partial<HistoryConfig>
+  organize?: Partial<OrganizeConfig>
   ui?: Partial<UiConfig>
 }
 
@@ -146,6 +158,7 @@ export interface ResolvedConfig {
   tools: ToolsConfig
   extraction: ExtractionConfig
   history: HistoryConfig
+  organize: OrganizeConfig
   ui: UiConfig
 }
 
@@ -210,6 +223,10 @@ export const Config: z<MemoryConfig> = z.object({
     maxEntries: asVolatile(z.number()),
     entryMaxChars: asVolatile(z.number()),
     archiveKeep: asVolatile(z.number()),
+  }),
+  organize: z.object({
+    verification: asVolatile(z.union([z.const('off'), z.const('local'), z.const('remote')])),
+    instructions: asVolatile(z.string()),
   }),
   ui: z.object({
     headerOrder: asVolatile(z.number()),
@@ -372,6 +389,14 @@ export function resolveConfig(rawConfig: MemoryConfig = {}): ResolvedConfig {
     throw new Error(`dsh-memory-lite: history.entryMaxChars must be >= 20, got ${history.entryMaxChars}`)
   }
 
+  const organize: OrganizeConfig = {
+    verification: config.organize?.verification ?? 'local',
+    instructions: (config.organize?.instructions ?? '').trim(),
+  }
+  if (!['off', 'local', 'remote'].includes(organize.verification)) {
+    throw new Error(`dsh-memory-lite: organize.verification must be off | local | remote, got ${JSON.stringify(organize.verification)}`)
+  }
+
   const ui: UiConfig = {
     headerOrder: config.ui?.headerOrder ?? DEFAULT_HEADER_ORDER,
   }
@@ -386,6 +411,7 @@ export function resolveConfig(rawConfig: MemoryConfig = {}): ResolvedConfig {
     tools: { schemaMinimal: config.tools?.schemaMinimal ?? true },
     extraction,
     history,
+    organize,
     ui,
   }
 }

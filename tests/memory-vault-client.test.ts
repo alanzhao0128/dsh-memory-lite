@@ -345,6 +345,7 @@ function setupSettingsApp(opts: {
   scopeValue?: Record<string, unknown>
   defaultModel?: { provider: string; model: string }
   rpcHandler: (method: string, payload: unknown) => Promise<unknown> | unknown
+  pageProps?: Record<string, unknown>
 }) {
   const mini = createMiniReact()
   const { factory } = loadClientEntry()
@@ -408,7 +409,7 @@ function setupSettingsApp(opts: {
   plugin.apply(fakeCtx, {})
   assert.ok(SettingsPage, 'SettingsPage must be registered in settings.section')
 
-  const mounted = mini.mount(SettingsPage!, { scope, connection, agentDefaultScope })
+  const mounted = mini.mount(SettingsPage!, { scope, connection, agentDefaultScope, ...opts.pageProps })
   return {
     ...mounted,
     rpcCalls,
@@ -1164,4 +1165,64 @@ test('FieldRow effort dropdown flags stale effort when custom route does not sup
   } finally {
     app.unmount()
   }
+})
+
+test('整理记忆 opens a prefilled session and leaves settings; hidden on hosts without startSession', async () => {
+  const rpcHandler = (method: string): unknown => method === 'memory-files/list'
+    ? { ok: true, value: SAMPLE_LIST }
+    : { ok: true, value: { topics: [], totalMemories: 3, privacy: null, groups: [], efforts: [] } }
+  const openVault = async (pageProps: Record<string, unknown>) => {
+    const app = setupSettingsApp({ rpcHandler, pageProps })
+    const tabs = (await app.flush()).filter((n) => n.props.role === 'tab')
+    click(tabs[1], '记忆库 tab')
+    return { app, nodes: await app.flush() }
+  }
+  const started: unknown[][] = []
+  let closed = 0
+  const modern = await openVault({
+    workspaceUi: () => ({ startSession: (...args: unknown[]) => { started.push(args) } }),
+    close: () => { closed += 1 },
+  })
+  click(findButton(modern.nodes, '整理记忆'), '整理记忆')
+  assert.equal(closed, 1)
+  const [workspaceId, options] = started[0] as [unknown, { prompt: string; whenDraftExists: string }]
+  assert.equal(workspaceId, undefined)
+  assert.match(options.prompt, /organize_memory/)
+  assert.equal(options.whenDraftExists, 'append', 'an unsent draft is never discarded')
+  modern.app.unmount()
+
+  for (const pageProps of [{}, { workspaceUi: () => undefined }, { workspaceUi: () => ({}) }]) {
+    const old = await openVault(pageProps)
+    assert.equal(findButton(old.nodes, '整理记忆'), undefined)
+    old.app.unmount()
+  }
+})
+
+test('organize instructions use a multi-line field', async () => {
+  const app = setupSettingsApp({
+    scopeValue: { organize: { instructions: 'line 1\nline 2' } },
+    rpcHandler: () => ({ ok: true, value: { topics: [], totalMemories: 0, privacy: null, groups: [], efforts: [] } }),
+  })
+  const field = (await app.flush()).find((n) => n.type === 'textarea')
+  assert.equal(field?.props.value, 'line 1\nline 2')
+  app.unmount()
+})
+
+test('整理记忆 stays put while settings have unsaved changes', async () => {
+  let started = 0
+  const app = setupSettingsApp({
+    rpcHandler: (method) => method === 'memory-files/list'
+      ? { ok: true, value: SAMPLE_LIST }
+      : { ok: true, value: { topics: [], totalMemories: 3, privacy: null, groups: [], efforts: [] } },
+    pageProps: { workspaceUi: () => ({ startSession: () => { started += 1 } }), close: () => { started += 1 } },
+  })
+  let nodes = await app.flush()
+  changeValue(nodes.find((n) => n.type === 'textarea'), 'new rule', 'instructions')
+  nodes = await app.flush()
+  click(nodes.filter((n) => n.props.role === 'tab')[1], '记忆库 tab')
+  click(findButton(await app.flush(), '整理记忆'), '整理记忆')
+  nodes = await app.flush()
+  assert.equal(started, 0)
+  assert.ok(nodes.some((n) => n.props.role === 'alert' && textOf(n).includes('未保存')))
+  app.unmount()
 })

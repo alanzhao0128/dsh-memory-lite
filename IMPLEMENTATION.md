@@ -27,6 +27,7 @@
 - §18 提取治理（A/B/C，2026-08-28/29）
 - §19 后续待办
 - §26 目录摘要防过时（v2.0.0）
+- §28 整理记忆（v2.4.0）
 
 ---
 
@@ -919,7 +920,7 @@ shim 包，装进干净 profile —— 无 shim 时工具调用正常走完；�
 
 **时间线（会话日志实证）**：sync 工作区最后一个目录注入里带 `## shared` 的会话是 **08-27 18:36**；
 之后所有会话（含 09-20 最新一条）都是 0 命中。而 08-26 12:46 的会话里能真读到
-`shared/dsh-test/entities/alan-从事量化研究.md` —— 即共享在配置迁到 `settings.yaml` 之前是好的。
+`shared/<peer>/entities/<file>.md` —— 即共享在配置迁到 `settings.yaml` 之前是好的。
 
 **根因**：08-27 的「方案 A」把插件配置从 row config 迁到 `~/.dsh/settings.yaml`（commit a55bf9c），
 而 `src/index.ts` 的 `onChange` 是 `live = { ...next, root: live.root, sharing: live.sharing }` ——
@@ -1033,7 +1034,7 @@ fake-connection，断言五个工具仍注册且 `connection` 确实不存在。
 
 ### 25.1 根因（2026-11-13 对 7.3M token 的提取记录与 70 个记忆文件的复盘）
 1. 提取模型看不到目标文件正文，只有索引摘要和至多 8 行 grep 命中，所以 prompt 里的 "merge 只加新事实 / 与旧内容矛盾用 update" 无从执行；`merge` 实际是盲追加，去重只比整行完全相同。
-2. `update` 用模型没见过旧内容的新文本整体替换 Current，旧 Current 整段进 History，History 无上限（实测占全部记忆体积 40%，CPA 手册 71%）。
+2. `update` 用模型没见过旧内容的新文本整体替换 Current，旧 Current 整段进 History，History 无上限（实测占全部记忆体积 40%，某运维手册 71%）。
 3. `refreshIndexEntry(summaryOf(decision.content))` 让索引摘要变成「最后一次写入的前 100 字」。
 4. 每一行无条件加 `- `，模型已写列表时变成 `- - -`。
 
@@ -1047,7 +1048,7 @@ fake-connection，断言五个工具仍注册且 `connection` 确实不存在。
 - Current 超过 `reconcileMaxBytes` 时先把每行截到 160 字符，仍超就跳过对账直接追加（`current-too-large`）。
 - `applyPatch` 的保护：行号越界 / 同一行多次编辑 / 空内容 / 超过 20 个操作 / 删除超过一半（且多于 2 行）/ 把 ≥120 字符的行缩到不足一半，一律抛 `PatchError`，文件不变并退回追加。对账开启时，无法对账的 `update` 退回追加而不是整体替换。
 - 审计：结果类型新增 `patch` / `noop`；对账退回时 audit 与 `extraction.log` 带 `reconcileFallback`；对账答案解析失败写入 `failed-answers.log`（`stage: reconcile`）。
-- 线上冒烟（gemini-3.8-flash，23.6KB 的 CPA 手册）：矛盾事实 → 4 处 replace，重复事实 → noop，新事实 → 1 处 insert；23.6KB 输入约 8.8k token。
+- 线上冒烟（gemini-3.8-flash，23.6KB 的 某运维手册）：矛盾事实 → 4 处 replace，重复事实 → noop，新事实 → 1 处 insert；23.6KB 输入约 8.8k token。
 
 ### 25.4 未做（第三期，待定）
 超过阈值后的自动整理（consolidation）与保真闸、`consolidate_memory` 工具。
@@ -1101,7 +1102,7 @@ fake-connection，断言五个工具仍注册且 `connection` 确实不存在。
 
 ## 27. v2.3.0 — 设置页「记忆库」+ P0 审查修复（2026-12-21）
 
-### 27.1 需求与 Alan 拍板
+### 27.1 需求与用户拍板
 - 设置页增加记忆文件浏览/预览/手动编辑。
 - 一期只做「浏览 + 预览 + 编辑**已有**文件」；**不做新建/删除/重命名**（无 create/delete RPC）。
 - 编辑 = **整篇 raw Markdown**（不重排、不 bullet 化）+ 独立「目录摘要」输入（`keep` 或 `set` → 更新 `_index.md` 并清 `⚠stale`）。
@@ -1151,7 +1152,7 @@ fake-connection，断言五个工具仍注册且 `connection` 确实不存在。
 - `pending` 在失败/in-flight 后被清零的语义未改（失败不推进 checkpoint.seq，但要新消息再次达到阈值/idle 有 pending 才重试）。
 - `extraction.maxConcurrentRequests` 仍未接线（仅每会话 inFlight）。
 - `create`/`remember` 的 TOCTOU 竞态仍在（IMPLEMENTATION §13.2 #17）。
-- `/api/memory-vault/snapshot` 的 hidePrivate 行为保持（设置页看全部，Alan 拍板）。
+- `/api/memory-vault/snapshot` 的 hidePrivate 行为保持（设置页看全部，用户拍板）。
 - memory/charter 的 `archiveSnapshot` 用 `<ISO-ms>.md`，同毫秒连续两次归档会覆盖同一快照文件（人工保存几乎不可能撞）。
 
 ### 27.7 测试（本轮后 220 个）
@@ -1165,3 +1166,40 @@ fake-connection，断言五个工具仍注册且 `connection` 确实不存在。
 - 版本 2.3.0（package.json/package-lock）；README.md / README.en.md / IMPLEMENTATION.md 同步（清掉 peers/sharing/1200 tokens 等过期段落）；CHANGELOG 写入 README 顶部。
 - 实际发布与 desktop profile 升级/重启/真机验收见后续（由主会话执行）。
 
+---
+
+## 28. 整理记忆 `organize_memory`（v2.4.0，2026-12-23）
+
+### 28.1 分工
+- 模型只做判断（读、核实、改写），且必须在带工具的普通会话里做：后台提取的 `ctx.llm.stream` 没有工具，查不了「与实际不符」。
+- 插件负责所有确定性的事：扫描、草稿、版本校验、确认、备份、写入、回滚（`src/organize/engine.ts`）。
+- 通用规则在 `src/organize/rules.ts`，随 `scan` 结果返回（不占常驻上下文，改配置立即生效）。源码不得出现具体用户、主机、产品；个人情况只走 `organize.instructions`。
+
+### 28.2 为什么不复用 `applyPatch` / `.history`
+- `applyPatch` 的上限（20 处操作、删除不过半、长行不得缩短过半）是给增量提取防误删的，正好拦住瘦身；保持不变，整理走整段重写。
+- `.history` 每文件默认只留 5 份，频繁更新的文件很快挤掉整理前的版本；整理用独立批次目录。
+
+### 28.3 批次目录 `<root>/.organize/<batch>/`
+- `manifest.json`：批次状态、`seen`（模型看到的各文件 revision）、各项 `base` / `afterRevision` / `indexBefore` / `state`。
+- `proposed/<item>.md`：写入后的完整目标文件；`before/<path>`：写入前原文。
+- 保留最近 10 个已写入批次、5 个草稿批次。`sessions.json` 记录整理过的会话，`extractOnce` 据此跳过。
+
+### 28.4 关键约束
+- 全部文件操作在 `MemoryStore.runExclusive` 内完成；事务内只能用 `VaultTransaction`，调用会入队的方法会死锁。等待用户确认时不持有队列。
+- 项的 id 不复用、内容不可变：同一文件的新提案会替换旧项并取新 id，因此确认卡与实际写入必然一致。
+- `apply`：先写完全部备份再动记忆；单项失败自动撤销该项并继续。`state: applying` 只在进程中途退出时留在磁盘上，`rollback` 能处理。
+- `rollback`：先检查该项全部路径并读出、校验全部备份，任一文件或摘要在整理后变过、或备份损坏，就整项跳过。`applied` 状态下文件恰好等于原样也算「变过」（用户删掉了合并结果），只有 `applying` 例外。
+- 批次按 `appliedAt` 排序和裁剪，不按 id：很早的草稿晚些才写入时，不能一写完就被当成最旧的删掉备份。
+- 受限会话看不到的项和批次一律报告为不存在，不能有可区分的错误文案。
+- 合并多文件时用 `foldSections` 归并同名 `## ` 段落；重复标题会在下一次 `parseMemoryFile` 时丢掉前一段。
+- 按模型给出的原始路径与磁盘列表比对，不能先 `realpath`：大小写不敏感的磁盘会把变体解析成另一个真实文件。
+- 确认用 `ctx.userQuestions.ask`，不用工具审批：审批策略为 `never` 时会自动拒绝，提问则不受影响。只有「选中同意且没有附言」才算同意；附言会原样返回给模型。确认后重新计算 trust。
+- `lostLiterals` 对比原始文本（不含 History），解析会丢弃的重复段落也算在内。它只提示，不拦截。
+
+### 28.5 已知限制
+- `propose` 遇到扫描后变过的文件会要求重读，但无法证明模型真的读了；靠丢失清单和确认卡兜底。
+- 一个批次只写入一次，剩下的草稿要重新扫描。
+- 确认卡显示说明、依据、标题/摘要变化、丢失信息和草稿全文路径，不内嵌 diff。
+
+### 28.6 未做
+- 逐条对比界面、体积提醒、修改提取提示词以减缓增长：先看整理后的增长速度再定。

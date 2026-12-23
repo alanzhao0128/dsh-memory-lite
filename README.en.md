@@ -42,6 +42,7 @@ Compatibility: **dsh ≥ 0.1.5** (tested on **dsh 0.3.0-rc.4**; full compatibili
 | L0 catalog injection | one resident catalog message per session (rendered from `_index.md`); re-published when the index changes or compaction moves it off the visible surface |
 | Implicit extraction | a background run feeds the new conversation window to the model and applies a create / merge / update / skip decision, with dedup search and parse-failure repair; before landing on an existing file the model is shown that file's numbered lines for a reconcile pass (replace / delete / insert / noop) instead of a blind append |
 | Settings-page Memory Vault (v2.3.0+) | Settings → memory-lite → "记忆库": browse / search / filter memory files by topic, Markdown preview + raw text, and hand-edit existing memories (whole raw Markdown + a separate summary field); `AGENTS.md` is editable, `_index.md` is read-only; saves use SHA-256 conflict detection and `.history/` snapshots |
+| Organize memories (v2.4.0+) | click "整理记忆" in the Memory Vault or just ask the model to organize your memories: shorten, merge, and settle conflicting or outdated entries; drafts first, **written only after you approve a confirmation card**, with a batch backup and rollback. See "Organize memories" below |
 | Header indicator | capsule + three-state dot in the session header, polling the run status every 10 s |
 | Unified topic vault | every session shares one `~/.agent-memory/memories/<topic>/` tree; no peer isolation, cross-directory tasks just work |
 
@@ -53,9 +54,10 @@ Compatibility: **dsh ≥ 0.1.5** (tested on **dsh 0.3.0-rc.4**; full compatibili
 
 | When | Cost |
 |---|---|
-| Every step | the 5 tool schemas are injected (~300–800 tokens) |
+| Every step | tool schemas are injected: ~300–800 tokens for the 5 memory tools, ~500 for `organize_memory` |
 | Every session | one resident catalog message, capped at 3500 tokens by default; near-zero incremental cost once the KV cache hits |
 | Every explicit remember | one tool call; the index rebuild costs no LLM |
+| Every organize run | an ordinary conversation: reading candidates, checking facts, drafting; uses the model you pick for that session |
 | Every implicit extraction | **one LLM call** (two when the answer needs a repair); when the model gave no summary judgement and the body really changed, **one more small "re-summarize" call**; using your default model or a pinned one |
 
 Default triggers: 50 new conversation messages (`windowTurns`) or 30 minutes idle (`idleTimeoutMin`). The turn-boundary and flush triggers are enabled in the schema by default (`minTurnExtract: 5`, `turnDebounceMs: 30000`); they cost more, so turn them off in Settings if you don't need them.
@@ -85,6 +87,8 @@ Everything is edited in **Settings → memory-lite** (persisted into the `config
 | History | `history.maxEntries` / `entryMaxChars` | keep only the newest N History lines per file (default 5), each at most M characters (default 240). Set in `cordis.patch.yml` only, **restart to apply** |
 | | `history.archiveKeep` | save the whole previous file as a snapshot before every update / patch (newest 5 kept by default, 0 = off). **Restart to apply** |
 | | Audit log | writes `~/.agent-memory/sessions/{session-id}.json` and `extraction.log` |
+| Organize | Verification (`organize.verification`) | `off` = memory text only / `local` (default) = read-only checks on this machine / `remote` = remote systems too, read-only. An instruction to the model, not a sandbox |
+| | Instructions (`organize.instructions`) | your own rules, handed verbatim to the organizing session (reachable hosts, forbidden actions, …). Empty by default; never put secrets here |
 | Catalog | Token cap | L0 catalog cap (default 3500): full expansion under cap, adaptive Topic Map over cap |
 | | `index.hotBudgetRatio` | share of post-preferences budget given to expanded hot topics (default `0.7`) |
 | UI | Indicator order | reserved, not wired yet (indicator is fixed at `order: -20`) |
@@ -105,17 +109,18 @@ Full schema and defaults: [`src/config.ts`](https://github.com/alanzhao0128/dsh-
 ├── memories/
 │   ├── _index.md                   # unified L0 topic index (generated; hand-editable)
 │   ├── preferences/                # always-expanded cross-topic preferences
-│   ├── infra/  dsh/  g7/  video/   # public topic folders (1 level)
+│   ├── infra/  dev/  work/         # public topic folders (1 level)
 │   └── private/                    # trust boundary: hidden in restricted mode, connected in personal mode
 │       ├── health/  insurance/     # sensitive subtopics (2 levels)
-│       └── family/  quant/
+│       └── family/  finance/
 ├── .history/{topic}/{slug}.md/     # full pre-change snapshots
+├── .organize/{batch}/              # organize batches: drafts, pre-write backups, manifest (newest 10 kept)
 ├── sessions/                       # unified extraction checkpoints + audit + extraction.log
 ├── topic-affinity.json             # auto-learned cwd <-> topic affinity for adaptive expansion
 └── .trash/                         # soft-deleted memories (dated folders)
 ```
 
-Each memory file uses `## Current` / `## History` / `## Related`. Before an update the complete previous file is saved under `.history/`, and `## History` itself keeps only the newest few one-line notes instead of piling up old bodies. The catalog summary describes the whole file, and every body change gets an explicit summary judgement (next section). Topics are the retrieval paths for the model: `preferences/` is always expanded, the rest are organised by topic (`infra/`, `dsh/`, `g7/`, `video/`, …), and sensitive content goes under `private/<subtopic>/`.
+Each memory file uses `## Current` / `## History` / `## Related`. Before an update the complete previous file is saved under `.history/`, and `## History` itself keeps only the newest few one-line notes instead of piling up old bodies. The catalog summary describes the whole file, and every body change gets an explicit summary judgement (next section). Topics are the retrieval paths for the model: `preferences/` is always expanded, the rest are organised by topic (`infra/`, `dev/`, `work/`, …), and sensitive content goes under `private/<subtopic>/`.
 
 ### Browse & edit from Settings (v2.3.0+)
 
@@ -126,6 +131,33 @@ Each memory file uses `## Current` / `## History` / `## Related`. Before an upda
 - Saves are CAS-protected with `revision = sha256:<hex>`: if the model / background extraction changed the file meanwhile, you get a conflict and can either "reload latest" or "force overwrite" (the previous version is still archived to `.history/`).
 - 256 KiB per file (larger files are read-only); `_index.md` cannot be saved; v2.3.0 has **no create / delete / rename**.
 - The manual editor is not constrained by `hidePrivate` / `restrictedProviders` / `restrictedPaths` (those only constrain the model side); extraction and the 5 tools keep their original gates.
+
+### Organize memories (v2.4.0+)
+
+Memories pile up and go stale. Organizing is always started by you:
+
+1. **Settings → memory-lite → 记忆库 → 整理记忆** opens a new session with a prefilled prompt; pick a model and send. Asking for it in any session works too.
+2. The model calls `organize_memory`: `scan` finds files that are large, repeat lines, carry unsettled markers (TODO, …), or have catalog problems (at most 10 by default; or everything, one topic, or one file). It then reads, checks, and stores one draft per `propose`. Memory files are untouched so far.
+3. You choose items in the conversation, and the plugin shows a confirmation card with the changes, the evidence, and the **key literals that would disappear** (URLs, paths, versions, dates; compared by code), plus the path of each full draft. Only your approval writes.
+4. Not happy? Ask to roll back the last organize run.
+
+Guarantees and limits:
+
+- Calling a memory conflicting, outdated, or incorrect requires evidence, or the tool refuses. Whether the evidence holds is still the model's judgement; check it on the card.
+- Affected files are backed up to `.organize/<batch>/` before writing. Files changed after the proposal are skipped; files changed after organizing are not overwritten by a rollback.
+- `AGENTS.md` conflicts are reported, never edited. Restricted sessions can neither see nor change `private/`, and `private/` content cannot be merged into a public file.
+- A session that organized is no longer used for background extraction, so removed facts are not learned again (explicit "remember" still works). Prefer a dedicated session.
+- Requires the host's `userQuestions` service (interface checked on DSH 0.3.0-rc.4). Without it the tool is not registered and everything else works as before.
+
+Example (belongs in your own profile only):
+
+```yaml
+organize:
+  verification: remote
+  instructions: |
+    - You may use ssh app.example.com '<cmd>' to look at service state, read-only.
+    - Do not change files or restart services.
+```
 
 ### Catalog summary consistency
 
@@ -181,6 +213,13 @@ Your memories are not deleted: `~/.agent-memory` is left for you to keep or remo
 
 ## Changelog
 
+### v2.4.0 (2026-12-23)
+- **Organize memories**: new `organize_memory` tool (`scan` / `propose` / `apply` / `rollback`) and a "整理记忆" button in the Memory Vault. Drafting and writing are separate; the plugin itself asks for confirmation before writing or rolling back; batch backups, revision checks, lost-literal comparison, per-item rollback.
+- **Configuration**: new `organize.verification` (default `local`) and `organize.instructions` (default empty), both editable in Settings.
+- **Extraction**: sessions that organized are no longer extracted from.
+- **Prompts and tool descriptions**: example topics and paths are now neutral instead of user-specific.
+- **Store**: new `runExclusive` (multi-file operations inside the write queue); two same-named files deleted within one millisecond no longer overwrite each other in `.trash/`.
+
 ### v2.3.0 (2026-12-21)
 - **Settings-page Memory Vault**: new `/api/memory-files/list|read|save` RPCs and a "设置 | 记忆库" two-tab settings page; single-column list → detail with search / topic filter, safe Markdown preview (plain React elements, no `dangerouslySetInnerHTML`) and `<pre>` raw view; hand-edit whole raw Markdown plus a separate summary field (`keep` / `set`, clears `⚠stale`); `AGENTS.md` editable, `_index.md` read-only; SHA-256 revision CAS with reload-latest or `force` overwrite on conflict; pre-save `.history/` snapshots; 256 KiB per-file cap; **the manual editor is not gated by `hidePrivate` / restricted rules** (model-side gates unchanged).
 - **Store**: new `listVaultFiles` / `readVaultFile` / `saveVaultFile` (all inside the single `MutationQueue`, with a lock-free `applySummaryVerdictNow` extracted to avoid re-entrant deadlock); `resolve()` rejects `_index.md` and top-level topic-less paths; structural warnings never rewrite the body; `AGENTS.md` snapshots go to `.history/AGENTS.md/`.
@@ -197,7 +236,7 @@ Your memories are not deleted: `~/.agent-memory` is left for you to keep or remo
 
 ### v2.1.0 (2026-11-30)
 - **Default global charter**: on first catalog injection into a fresh vault, if `<root>/AGENTS.md` does not exist, a generic default is written (communication principles + plan-before-acting / destructive-action guardrails; template at [`docs/AGENTS.default.md`](docs/AGENTS.default.md)). It **never overwrites an existing file**; a `.charter-seeded` marker is left so deleting or emptying AGENTS.md later does not bring it back. A write failure never breaks the session.
-- **Windows privacy path matching fix**: `restrictedPaths` / `privatePaths` are now case-insensitive on Windows (drive letter and directory names), `\` and `/` are interchangeable, and a drive-less pattern (e.g. `/work/G7/**`) matches on any drive. Previously a drive/case mismatch with the config missed the rule, and a miss **fails open** (the session is treated as unrestricted). macOS / Linux behaviour is unchanged (still case-sensitive). `matchPathPattern` gained an injectable `platform` argument.
+- **Windows privacy path matching fix**: `restrictedPaths` / `privatePaths` are now case-insensitive on Windows (drive letter and directory names), `\` and `/` are interchangeable, and a drive-less pattern (e.g. `/work/acme/**`) matches on any drive. Previously a drive/case mismatch with the config missed the rule, and a miss **fails open** (the session is treated as unrestricted). macOS / Linux behaviour is unchanged (still case-sensitive). `matchPathPattern` gained an injectable `platform` argument.
 - On Windows, prefer drive-qualified patterns (`C:\Users\me\Documents\work\**`) or `~/...` for privacy paths.
 
 ### v2.0.0 (2026-11-24)

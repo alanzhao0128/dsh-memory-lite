@@ -23,7 +23,7 @@ export function applyRememberTool(ctx: Context, deps: MemoryDeps): void {
       topic: {
         type: 'string',
         required: true,
-        description: 'Owning topic directory (e.g. preferences, infra, dsh, g7, video, dev, or private/<subtopic> for sensitive personal info). Prefer existing topics from the catalog.',
+        description: 'Owning topic directory (e.g. preferences, infra, dev, work, or private/<subtopic> for sensitive personal info). Prefer existing topics from the catalog.',
       },
       title: { type: 'string', required: true, description: 'Short title; becomes the memory file name.' },
       content: { type: 'string', required: true, description: 'The fact or preference to remember.' },

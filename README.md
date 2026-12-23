@@ -41,6 +41,7 @@ dsh plugin --profile web add @alanzhao/dsh-memory-lite
 | L0 目录注入 | 每个会话注入一条常驻的记忆目录消息（`_index.md` 渲染）；目录变化、或压缩把它挤出可见面时自动重发 |
 | 隐式提取 | 后台把新增对话窗口喂给模型，产出 create / merge / update / skip 决策，带去重检索与解析失败重试；落到已有文件前会再让模型对照该文件的编号行做一次「对账」（replace / delete / insert / noop），而不是盲目追加 |
 | 设置页「记忆库」（v2.3.0+） | 设置 → memory-lite →「记忆库」：浏览 / 搜索 / 按主题筛选记忆文件，Markdown 预览 + 原文，手动编辑已有记忆（整篇 raw Markdown + 独立摘要框）；`AGENTS.md` 可读可写，`_index.md` 只读；保存带 SHA-256 冲突检测与 `.history/` 归档 |
+| 整理记忆（v2.4.0+） | 点「记忆库 → 整理记忆」或直接对模型说「整理记忆」：精简、合并、解决冲突和过时内容；先出草稿，**你在确认卡上同意后才写入**，写入前整批备份，可回滚。见下文「整理记忆」 |
 | 头部指示器 | 标题栏胶囊 + 三色点，每 10 秒轮询一次运行状态 |
 | 统一主题库 | 所有会话共用一份 `~/.agent-memory/memories/<topic>/`；跨目录同任务天然互通，不再有 peer 隔离 |
 
@@ -52,9 +53,10 @@ dsh plugin --profile web add @alanzhao/dsh-memory-lite
 
 | 时机 | 成本 |
 |---|---|
-| 每一步 | 5 个工具 schema 注入（约 300–800 tokens） |
+| 每一步 | 工具 schema 注入：5 个记忆工具约 300–800 tokens，`organize_memory` 约 500 tokens |
 | 每个会话 | L0 目录一条常驻消息，默认上限 3500 tokens；命中 KV cache 后增量接近 0 |
 | 每次显式 remember | 一次工具调用；索引重建不花 LLM |
+| 每次整理 | 一次普通会话的用量：读候选文件、核实、写草稿；用你为该会话选的模型 |
 | 每次隐式提取 | **1 次 LLM 调用**（解析失败重试时 2 次）；若模型没给出摘要判定且正文确实变了，**再加 1 次轻量「重摘要」调用**；用你的默认模型或指定模型 |
 
 默认触发条件：新增 50 条会话消息（`windowTurns`）或空闲 30 分钟（`idleTimeoutMin`）；回合边界与落盘触发在 schema 里默认开启（`minTurnExtract: 5`、`turnDebounceMs: 30000`，成本更高，可在设置里关闭）。
@@ -84,6 +86,8 @@ dsh plugin --profile web add @alanzhao/dsh-memory-lite
 | History | `history.maxEntries` / `entryMaxChars` | 每个文件 History 只留最新 N 行（默认 5），每行最多 M 字符（默认 240）。仅在 `cordis.patch.yml` 里配置，**重启生效** |
 | | `history.archiveKeep` | 每次 update / patch 前把整个旧文件存成快照（默认保留最近 5 份，0 = 不存）。**重启生效** |
 | | 审计日志 | 写 `~/.agent-memory/sessions/{session-id}.json` 与 `extraction.log` |
+| 整理记忆 | 核实范围 (`organize.verification`) | `off` 只看记忆文本 / `local`（默认）只读检查本机 / `remote` 还可只读查看远程系统。这是给模型的指令，不是权限隔离 |
+| | 补充说明 (`organize.instructions`) | 原样交给整理会话的自定义规则，如可访问的主机、禁止的操作。默认空；不要写密码或密钥 |
 | 目录注入 | 目录 token 上限 | L0 目录近似 token 上限（默认 3500）：低于上限全展开，超出自动切为「preferences + 热主题 + 折叠地图」 |
 | | `index.hotBudgetRatio` | 自适应地图模式下热主题展开的预算比例（默认 `0.7`） |
 | 界面 | 指示器位置 | 预留字段，当前未接线（指示器固定 `order: -20`） |
@@ -104,17 +108,18 @@ dsh plugin --profile web add @alanzhao/dsh-memory-lite
 ├── memories/
 │   ├── _index.md                   # 统一 L0 主题索引（生成；可人工编辑）
 │   ├── preferences/                # 永远展开的跨主题硬偏好
-│   ├── infra/  dsh/  g7/  video/   # 按主题组织的公开记忆（1 级目录）
+│   ├── infra/  dev/  work/         # 按主题组织的公开记忆（1 级目录）
 │   └── private/                    # 隐私边界：受限环境物理隐身，个人环境完全互通
 │       ├── health/  insurance/     # 按敏感子主题组织（2 级目录）
-│       └── family/  quant/
+│       └── family/  finance/
 ├── .history/{topic}/{slug}.md/     # update / patch 前的完整旧文件快照
+├── .organize/{batch}/              # 整理批次：草稿、写入前备份、manifest（保留最近 10 批）
 ├── sessions/                       # 统一提取书签 + 审计 + extraction.log
 ├── topic-affinity.json             # 自动学习的 cwd ↔ topic 亲和度（用于大库热展开）
 └── .trash/                         # forget 的软删除（按日期分目录）
 ```
 
-每个记忆文件用 `## Current` / `## History` / `## Related` 三段。更新前会把完整旧文件存进 `.history/` 快照，`## History` 本身只留最新几行一句话记录，不再整段堆旧内容。目录里的摘要描述整个文件，正文每变一次都会有一次显式判定（见下节）。主题目录是给模型的检索路径：`preferences/` 总是展开，其余按主题组织（如 `infra/`、`dsh/`、`g7/`、`video/`），敏感内容放 `private/<subtopic>/`。
+每个记忆文件用 `## Current` / `## History` / `## Related` 三段。更新前会把完整旧文件存进 `.history/` 快照，`## History` 本身只留最新几行一句话记录，不再整段堆旧内容。目录里的摘要描述整个文件，正文每变一次都会有一次显式判定（见下节）。主题目录是给模型的检索路径：`preferences/` 总是展开，其余按主题组织（如 `infra/`、`dev/`、`work/`），敏感内容放 `private/<subtopic>/`。
 
 ### 在设置页手动浏览/编辑（v2.3.0+）
 
@@ -125,6 +130,33 @@ dsh plugin --profile web add @alanzhao/dsh-memory-lite
 - 保存用 `revision = sha256:<hex>` 做 CAS：期间被模型/后台提取改过会提示冲突，可选择「重新加载最新」或「强制覆盖」（旧版本仍会归档到 `.history/`）。
 - 单文件上限 256 KiB（超限只读）；`_index.md` 不可保存；一期**不支持新建、删除、重命名**。
 - 手动编辑端不受 `hidePrivate` / `restrictedProviders` / `restrictedPaths` 约束（这些只约束模型侧）；后台提取与 5 个工具仍受原门控保护。
+
+### 整理记忆（v2.4.0+）
+
+记忆会越积越多，也会过时。整理由你触发，流程如下：
+
+1. **设置 → memory-lite → 记忆库 → 整理记忆**，会打开一个预填好指令的新会话，选好模型后发送；也可以在任意会话里直接说「整理记忆」。
+2. 模型调用 `organize_memory`：`scan` 找出过大、有重复行、带「待确认 / TODO」等字样或索引异常的文件（默认最多 10 个；也可指定全部、某个主题或某个文件），然后阅读、核实，用 `propose` 逐项存草稿。此时记忆文件不变。
+3. 你在会话里挑选要采用的项，插件再弹一张确认卡，列出改动、依据和**不再保留的关键信息**（网址、路径、版本号、日期等，由代码比对得出），并给出写入后全文的草稿路径。同意后才写入。
+4. 不满意就说「回滚上次整理」。
+
+保证与限制：
+
+- 说某条记忆「冲突 / 过时 / 与实际不符」必须附依据，否则工具拒收；依据是否成立仍取决于模型，请在确认卡上核对。
+- 写入前把涉及的文件备份到 `.organize/<批次>/`；提案后又被改过的文件会跳过，整理后又有新改动的文件在回滚时不会被覆盖。
+- `AGENTS.md` 只报告冲突，不修改。受限会话看不到也改不了 `private/`；`private/` 的内容不能合并到公开文件。
+- 整理过的会话不再参与后台提取，避免删掉的旧内容又被记回来（显式「记住」不受影响），建议用单独的会话整理。
+- 需要宿主提供 `userQuestions` 服务（已在 DSH 0.3.0-rc.4 核对接口）；没有时不注册该工具，其余功能照常。
+
+配置示例（只写在你自己的 profile 里）：
+
+```yaml
+organize:
+  verification: remote
+  instructions: |
+    - 可用 ssh app.example.com '<cmd>' 只读查看服务状态。
+    - 不修改文件、不重启服务。
+```
 
 ### 目录摘要一致性
 
@@ -180,6 +212,13 @@ dsh plugin --profile web remove @alanzhao/dsh-memory-lite
 
 ## 变更历史 (Changelog)
 
+### v2.4.0（2026-12-23）
+- **整理记忆**：新增 `organize_memory` 工具（`scan` / `propose` / `apply` / `rollback`）和记忆库页的「整理记忆」按钮。草稿与写入分离，写入和回滚都由插件弹确认卡；整批备份、版本校验、丢失信息比对、逐项回滚。
+- **配置**：新增 `organize.verification`（默认 `local`）与 `organize.instructions`（默认空），设置页可改。
+- **提取**：整理过的会话不再参与后台提取。
+- **提示词与工具说明**：示例主题和路径换成中性示例，不再带特定用户的内容。
+- **Store**：新增 `runExclusive`（在写队列内执行多文件操作）；同一毫秒删除两个同名文件时，`.trash/` 里不再互相覆盖。
+
 ### v2.3.0（2026-12-21）
 - **设置页「记忆库」**：新增 `/api/memory-files/list|read|save` RPC 与设置页「设置 | 记忆库」双 Tab；单栏列表 → 详情，搜索/主题筛选、Markdown 安全预览（纯 React 元素渲染，无 `dangerouslySetInnerHTML`）与 `<pre>` 原文；手动编辑整篇 raw Markdown + 独立摘要框（`keep` / `set`，清 `⚠stale`）；`AGENTS.md` 可读可写、`_index.md` 只读；SHA-256 revision CAS，冲突可重新加载或 `force` 覆盖；保存前快照到 `.history/`；单文件 256 KiB 上限；**手动编辑端不受 `hidePrivate` / restricted 门控**（模型侧不变）。
 - **Store**：新增 `listVaultFiles` / `readVaultFile` / `saveVaultFile`（全部在同一 `MutationQueue` 内，抽出无锁 `applySummaryVerdictNow` 防重入死锁）；`resolve()` 拒绝 `_index.md` 与无 topic 的顶层路径；结构告警不改写原文；`AGENTS.md` 也归档到 `.history/AGENTS.md/`。
@@ -196,7 +235,7 @@ dsh plugin --profile web remove @alanzhao/dsh-memory-lite
 
 ### v2.1.0（2026-11-30）
 - **默认全局宪章**：新库首次注入时，若 `<root>/AGENTS.md` 不存在，自动写入一份通用默认版（沟通与灵魂 + 先方案再动手/破坏性红线；模板见 [`docs/AGENTS.default.md`](docs/AGENTS.default.md)）。**绝不覆盖已有文件**；写入后留下 `.charter-seeded` 标记，之后你删除或清空 AGENTS.md 也不会被重新生成。写入失败不影响会话。
-- **Windows 隐私路径匹配修复**：`restrictedPaths` / `privatePaths` 在 Windows 上改为大小写不敏感（盘符与目录名），`\` 与 `/` 等价；不带盘符的模式（如 `/work/G7/**`）匹配任意盘符。此前盘符/大小写与配置不一致会漏匹配，而漏匹配是**失败即放行**（会话被当作不受限）。macOS / Linux 行为不变（仍区分大小写）。`matchPathPattern` 新增可注入的 `platform` 参数。
+- **Windows 隐私路径匹配修复**：`restrictedPaths` / `privatePaths` 在 Windows 上改为大小写不敏感（盘符与目录名），`\` 与 `/` 等价；不带盘符的模式（如 `/work/acme/**`）匹配任意盘符。此前盘符/大小写与配置不一致会漏匹配，而漏匹配是**失败即放行**（会话被当作不受限）。macOS / Linux 行为不变（仍区分大小写）。`matchPathPattern` 新增可注入的 `platform` 参数。
 - Windows 上写隐私路径建议用带盘符形式（`C:\Users\me\Documents\work\**`）或 `~/...`。
 
 ### v2.0.0（2026-11-24）

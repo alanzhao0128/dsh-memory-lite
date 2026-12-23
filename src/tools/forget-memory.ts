@@ -16,7 +16,7 @@ export function applyForgetMemoryTool(ctx: Context, deps: MemoryDeps): void {
     host: 'independent',
     description: 'Delete one memory. The file moves to the memory trash and its index entry is removed; this cannot be undone by the model.',
     parameters: {
-      path: { type: 'string', required: true, description: 'Memory file path from the catalog, e.g. infra/cpa.md.' },
+      path: { type: 'string', required: true, description: 'Memory file path from the catalog, e.g. infra/nginx.md.' },
     },
     output: {
       schema: {

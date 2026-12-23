@@ -7,6 +7,7 @@ import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { ResolvedConfig } from './config.js'
 import type { MemoryStore } from './memory-store.js'
 import type { TopicAffinityStore } from './affinity.js'
+import type { OrganizeEngine } from './organize/engine.js'
 import { evaluateTrust } from './privacy.js'
 import type { TrustContext } from './types.js'
 
@@ -22,6 +23,7 @@ export interface MemoryDeps {
   readonly config: () => ResolvedConfig
   readonly store: MemoryStore
   readonly affinity?: TopicAffinityStore
+  readonly organize?: OrganizeEngine
   /** Live global default model selection (agent-default-model). */
   readonly defaultModel?: () => { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
 }
