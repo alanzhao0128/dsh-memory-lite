@@ -15,11 +15,12 @@ import { CHANGE_TYPES, ORGANIZE_KINDS, type ApplyOutcome, type OrganizeChange, t
 import { parseSummaryField } from '../summary.js'
 import { assertNotSubagent, trustForExec, type MemoryDeps } from '../tool-utils.js'
 
-const APPROVE_APPLY = '写入这些修改'
+const APPROVE_APPLY = '写入'
+const SKIP = '跳过'
 const APPROVE_ROLLBACK = '回滚'
 const CANCEL = '取消'
 const LOST_IN_RESULT = 40
-const LOST_IN_CARD = 8
+const LOST_IN_CARD = 12
 
 const TYPE_LABELS: Record<OrganizeChange['type'], string> = {
   duplicate: '重复', verbose: '精简', conflict: '冲突', outdated: '过时', incorrect: '与实际不符',
@@ -48,23 +49,21 @@ function itemPaths(item: OrganizeItem): string {
   return `${item.sources.map(code).join('、')} → ${code(item.target!)}`
 }
 
-/** Markdown shown to the user on the confirmation card. */
-export function renderCard(items: readonly OrganizeItem[], draftsDir: string): string {
-  return items.map((item) => {
-    const lines = [`**${item.id}. ${KIND_LABELS[item.kind]}** ${itemPaths(item)}（${kib(item.bytesBefore)} → ${kib(item.bytesAfter)}）`]
-    for (const change of item.changes) {
-      const evidence = change.evidence === undefined || change.evidence.trim() === '' ? '' : `（依据：${clip(change.evidence, 160)}）`
-      lines.push(`- ${TYPE_LABELS[change.type]}：${clip(change.note, 200)}${evidence}`)
-    }
-    if (item.title !== undefined) lines.push(`- 标题改为：${clip(item.title, 160)}`)
-    if (item.summary !== undefined) lines.push(`- 目录摘要改为：${clip(item.summary, 160)}`)
-    if (item.lost.length > 0) {
-      const more = item.lost.length > LOST_IN_CARD ? ` 等 ${item.lost.length} 处` : ''
-      lines.push(`- 不再保留的信息：${item.lost.slice(0, LOST_IN_CARD).map(text => code(clip(text, 80))).join('、')}${more}`)
-    }
-    if (item.target !== undefined) lines.push(`- 写入后的全文：${code(join(draftsDir, `${item.id}.md`))}`)
-    return lines.join('\n')
-  }).join('\n\n')
+/** Markdown body of one item's confirmation card. */
+export function renderCard(item: OrganizeItem, draftsDir: string): string {
+  const lines: string[] = []
+  for (const change of item.changes) {
+    const evidence = change.evidence === undefined || change.evidence.trim() === '' ? '' : `（依据：${clip(change.evidence, 160)}）`
+    lines.push(`- ${TYPE_LABELS[change.type]}：${clip(change.note, 200)}${evidence}`)
+  }
+  if (item.title !== undefined) lines.push(`- 标题改为：${clip(item.title, 160)}`)
+  if (item.summary !== undefined) lines.push(`- 目录摘要改为：${clip(item.summary, 160)}`)
+  if (item.lost.length > 0) {
+    const more = item.lost.length > LOST_IN_CARD ? ` 等 ${item.lost.length} 处` : ''
+    lines.push(`- 不再保留的信息：${item.lost.slice(0, LOST_IN_CARD).map(text => code(clip(text, 80))).join('、')}${more}`)
+  }
+  if (item.target !== undefined) lines.push(`- 写入后的全文：${code(join(draftsDir, `${item.id}.md`))}`)
+  return lines.join('\n')
 }
 
 function renderScan(result: ScanResult, rules: string, restricted: boolean): string {
@@ -115,22 +114,51 @@ function renderOutcome(outcome: ApplyOutcome, verb: string): string {
 
 const touchedLabel = (item: OrganizeItem): string => item.target ?? item.sources.join(', ')
 
-/** Put one yes/no card in front of the user; anything but the approve option means no. */
-async function confirm(
-  questions: UserQuestionsLike, exec: ToolExecution, question: string, detail: string, approve: string,
-): Promise<{ approved: boolean; feedback: string }> {
+interface CardAnswer {
+  readonly approved: boolean
+  /** Free text the user typed instead of (or next to) picking an option. */
+  readonly feedback: string
+}
+
+interface Card {
+  readonly question: string
+  readonly detail: string
+  readonly options: { label: string; description?: string }[]
+}
+
+/**
+ * Ask everything in one request; the host shows one card at a time. Only the
+ * first option, with no comment, approves: a comment, a skipped card, or a
+ * missing answer never does.
+ */
+async function confirm(questions: UserQuestionsLike, exec: ToolExecution, cards: readonly Card[]): Promise<CardAnswer[]> {
+  const idOf = (index: number): string => `organize-memory-${index + 1}`
   const result = await questions.ask({
-    questions: [{ id: 'organize-memory', header: '整理记忆', question, detail, options: [{ label: approve }, { label: CANCEL }] }],
+    questions: cards.map((card, index) => ({ id: idOf(index), header: '整理记忆', ...card })),
     ...(exec.agent === undefined ? {} : { agent: exec.agent }),
     signal: exec.signal,
   })
-  const answer = result.answers.find(candidate => candidate.id === 'organize-memory')
-  const feedback = (answer?.custom ?? '').trim()
-  return { approved: feedback === '' && answer?.selected.length === 1 && answer.selected[0] === approve, feedback }
+  return cards.map((card, index) => {
+    const answer = result.answers.find(candidate => candidate.id === idOf(index))
+    const feedback = (answer?.custom ?? '').trim()
+    return { approved: feedback === '' && answer?.selected.length === 1 && answer.selected[0] === card.options[0]!.label, feedback }
+  })
 }
 
-const declined = (feedback: string): string =>
-  'The user did not confirm; nothing was changed.' + (feedback === '' ? '' : ` They said: ${feedback}`)
+/** What the user decided on the cards that did not approve. */
+function renderHeld(items: readonly OrganizeItem[], answers: readonly CardAnswer[]): string[] {
+  const label = (item: OrganizeItem): string => `- item ${item.id} ${item.kind} ${touchedLabel(item)}`
+  const held = items.map((item, index) => ({ item, answer: answers[index]! })).filter(({ answer }) => !answer.approved)
+  const commented = held.filter(({ answer }) => answer.feedback !== '')
+  const skipped = held.filter(({ answer }) => answer.feedback === '')
+  return [
+    ...(commented.length === 0 ? [] : [
+      'Not written, the user commented (revise with a new proposal in this batch, then apply the new id):',
+      ...commented.map(({ item, answer }) => `${label(item)}: ${answer.feedback}`),
+    ]),
+    ...(skipped.length === 0 ? [] : ['Skipped by the user (not written):', ...skipped.map(({ item }) => label(item))]),
+  ]
+}
 
 /** Register organize_memory wherever the host can ask the user for confirmation. */
 export function applyOrganizeMemoryTool(ctx: Context, deps: MemoryDeps, engineOf: () => OrganizeEngine): void {
@@ -141,7 +169,7 @@ export function applyOrganizeMemoryTool(ctx: Context, deps: MemoryDeps, engineOf
       host: 'independent',
       description: 'Tidy long-term memories when the user asks for it: shorten, merge, and resolve conflicting, outdated, or wrong entries. Start with action "scan", which returns the candidates and the rules to follow.',
       parameters: {
-        action: { type: 'string', required: true, enum: ['scan', 'propose', 'apply', 'rollback'], description: 'scan lists candidates; propose drafts one item; apply writes the drafts the user chose; rollback undoes an applied batch.' },
+        action: { type: 'string', required: true, enum: ['scan', 'propose', 'apply', 'rollback'], description: 'scan lists candidates; propose drafts one item; apply shows the user one card per chosen draft and writes the approved ones; rollback undoes an applied batch.' },
         scope: { type: 'string', description: 'scan: "suggested" (default), "all", a topic, or one memory path.' },
         batch: { type: 'string', description: 'Batch id from scan. Required for propose and apply; rollback defaults to the latest applied batch.' },
         kind: { type: 'string', enum: [...ORGANIZE_KINDS], description: 'propose: rewrite one file, merge files into target (one path = move or rename), or delete files.' },
@@ -203,27 +231,31 @@ export function applyOrganizeMemoryTool(ctx: Context, deps: MemoryDeps, engineOf
           case 'apply': {
             const batch = needBatch()
             const chosen = await engine.select(batch, args.items ?? [], trust)
-            const before = chosen.reduce((sum, item) => sum + item.bytesBefore, 0)
-            const after = chosen.reduce((sum, item) => sum + item.bytesAfter, 0)
-            const answer = await confirm(
-              questions, exec,
-              `写入 ${chosen.length} 项记忆整理？（${kib(before)} → ${kib(after)}，写入前自动备份，可回滚）`,
-              renderCard(chosen, engine.draftsDir(batch)), APPROVE_APPLY,
-            )
-            if (!answer.approved) return { text: declined(answer.feedback) }
-            // The model or privacy settings may have changed while the card was open.
-            const outcome = await engine.apply(batch, chosen.map(item => item.id), trustForExec(exec, deps))
-            return { text: renderOutcome(outcome, 'apply') }
+            const answers = await confirm(questions, exec, chosen.map(item => ({
+              question: `${KIND_LABELS[item.kind]} ${itemPaths(item)}（第 ${item.id} 项，${kib(item.bytesBefore)} → ${kib(item.bytesAfter)}）`,
+              detail: renderCard(item, engine.draftsDir(batch)),
+              options: [
+                { label: APPROVE_APPLY, description: '写入前自动备份，可回滚' },
+                { label: SKIP, description: '不写入；想修改就直接填写意见' },
+              ],
+            })))
+            const approved = chosen.filter((_item, index) => answers[index]!.approved)
+            const held = renderHeld(chosen, answers)
+            if (approved.length === 0) return { text: ['Nothing was written.', ...held].join('\n') }
+            // The model or privacy settings may have changed while the cards were open.
+            const outcome = await engine.apply(batch, approved.map(item => item.id), trustForExec(exec, deps))
+            return { text: [renderOutcome(outcome, 'apply'), ...held].join('\n') }
           }
           default: {
             const target = await engine.rollbackTarget(args.batch, trust)
-            const answer = await confirm(
-              questions, exec,
-              `回滚 ${target.appliedAt.slice(0, 16).replace('T', ' ')} UTC 的记忆整理（${target.items.length} 项）？`,
-              target.items.map(item => `- ${item.id}. ${KIND_LABELS[item.kind]} ${itemPaths(item)}`).join('\n'),
-              APPROVE_ROLLBACK,
-            )
-            if (!answer.approved) return { text: declined(answer.feedback) }
+            const [answer] = await confirm(questions, exec, [{
+              question: `回滚 ${target.appliedAt.slice(0, 16).replace('T', ' ')} UTC 的记忆整理（${target.items.length} 项）？`,
+              detail: target.items.map(item => `- ${item.id}. ${KIND_LABELS[item.kind]} ${itemPaths(item)}`).join('\n'),
+              options: [{ label: APPROVE_ROLLBACK }, { label: CANCEL }],
+            }])
+            if (!answer!.approved) {
+              return { text: 'The user did not confirm; nothing was changed.' + (answer!.feedback === '' ? '' : ` They said: ${answer!.feedback}`) }
+            }
             return { text: renderOutcome(await engine.rollback(target.batch, trustForExec(exec, deps)), 'rollback') }
           }
         }

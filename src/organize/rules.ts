@@ -27,7 +27,7 @@ export function organizeRules(config: OrganizeConfig): string {
     '   - preferences and decisions the user stated: never change them unless the user later said otherwise.',
     '3. Submit one item at a time with action "propose". Nothing is written yet. Check every literal it reports as lost: restore it unless dropping it is intended.',
     '4. Report to the user in their language: a numbered list using the item ids (file, size before → after, what changed, evidence, important literals lost), then unverified facts, then conflicts with the global charter (AGENTS.md is report-only).',
-    '5. After the user chooses, call action "apply" with those item ids. The user confirms once more in a card. Never apply items the user did not choose.',
+    '5. After the user chooses, call action "apply" with those item ids. The user then decides on one card per item. When the result carries a comment on an item, revise that file with a new proposal in the same batch and apply the new id; leave skipped items alone.',
     '',
     VERIFICATION[config.verification],
     'Never copy credentials into memories, proposals, or your report.',

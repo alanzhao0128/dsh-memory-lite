@@ -242,7 +242,7 @@ export class OrganizeEngine {
   async propose(input: ProposeInput, trust: TrustContext, now = new Date()): Promise<{ item: OrganizeItem; replaced: number[] }> {
     return this.store.runExclusive(trust, async (tx) => {
       const batch = await this.load(input.batch)
-      if (batch.status !== 'draft') throw new OrganizeError(`batch ${batch.id} is already ${batch.status}; run "scan" to start a new one`)
+      if (batch.status === 'rolled-back') throw new OrganizeError(`batch ${batch.id} was rolled back; run "scan" to start a new one`)
       this.checkChanges(input)
       const { sources, target } = await this.resolvePaths(tx, input, trust)
 
@@ -274,7 +274,7 @@ export class OrganizeEngine {
         throw new OrganizeError('the proposal does not change anything')
       }
       const paths = new Set(touched({ sources, ...(target === undefined ? {} : { target }) }).map(pathKey))
-      const replaced = batch.items.filter(item => touched(item).some(path => paths.has(pathKey(path)))).map(item => item.id)
+      const replaced = batch.items.filter(item => item.state === 'draft' && touched(item).some(path => paths.has(pathKey(path)))).map(item => item.id)
       const item: OrganizeItem = {
         id: batch.nextId,
         kind: input.kind,
@@ -389,7 +389,7 @@ export class OrganizeEngine {
   /** The drafted items for the given ids, checked against the caller's trust. */
   async select(id: string, ids: readonly number[], trust: TrustContext): Promise<OrganizeItem[]> {
     const batch = await this.load(id)
-    if (batch.status !== 'draft') throw new OrganizeError(`batch ${id} is already ${batch.status}`)
+    if (batch.status === 'rolled-back') throw new OrganizeError(`batch ${id} was rolled back; run "scan" to start a new one`)
     const wanted = [...new Set(ids)]
     if (wanted.length === 0) throw new OrganizeError('items must list the ids the user chose')
     return wanted.map((itemId) => {
@@ -397,6 +397,7 @@ export class OrganizeEngine {
       if (item === undefined || !this.isVisible(item, trust)) {
         throw new OrganizeError(`batch ${id} has no item ${itemId}; it may have been replaced by a newer proposal`)
       }
+      if (item.state !== 'draft') throw new OrganizeError(`item ${itemId} is already ${item.state}`)
       return item
     })
   }
@@ -406,7 +407,10 @@ export class OrganizeEngine {
     return !trust.restricted || !touched(item).some(path => isPrivatePath(path, this.store.privateNamespace))
   }
 
-  /** Back up everything the items touch, then write them one by one. */
+  /**
+   * Back up everything the items touch, then write them one by one. A batch can
+   * be applied in several passes; items left out stay drafts.
+   */
   async apply(id: string, ids: readonly number[], trust: TrustContext, now = new Date()): Promise<ApplyOutcome> {
     return this.store.runExclusive(trust, async (tx) => {
       const chosen = new Set((await this.select(id, ids, trust)).map(item => item.id))
@@ -427,13 +431,14 @@ export class OrganizeEngine {
         for (const path of touched(item)) {
           item.indexBefore[path] = index.get(path) ?? null
           const text = await tx.read(path)
-          if (text !== undefined) await this.put(id, `before/${path}`, text)
+          if (text !== undefined) await this.put(id, `before/${item.id}/${path}`, text)
         }
         ready.push(item)
       }
-      batch.items = items
-      batch.status = 'applied'
-      batch.appliedAt = now.toISOString()
+      if (ready.length > 0) {
+        batch.status = 'applied'
+        batch.appliedAt = now.toISOString()
+      }
       await this.save(batch)
 
       for (const item of ready) {
@@ -442,6 +447,8 @@ export class OrganizeEngine {
         try {
           await this.writeItem(tx, batch.id, item)
           item.state = 'applied'
+          // The model wrote this text, so a follow-up proposal need not read it again.
+          if (item.target !== undefined) batch.seen[item.target] = item.afterRevision!
         } catch (error) {
           item.reason = `write failed: ${error instanceof Error ? error.message : String(error)}`
           const stuck = await this.restore(tx, batch.id, item).catch(e => String(e))
@@ -533,7 +540,9 @@ export class OrganizeEngine {
       const untouched = item.state === 'applying' && revision === item.base[path]
       if (!untouched && revision !== (path === item.target ? item.afterRevision : null)) return `${path} was changed after organizing`
       if (item.base[path] !== null && revision !== item.base[path]) {
-        const backup = await this.get(id, `before/${path}`).catch(() => undefined)
+        const backup = await this.get(id, `before/${item.id}/${path}`)
+          .catch(() => this.get(id, `before/${path}`)) // layout of 2.4.0 batches
+          .catch(() => undefined)
         if (backup === undefined || revisionOf(backup) !== item.base[path]) return `the backup of ${path} is missing or damaged`
         restored.set(path, backup)
       }

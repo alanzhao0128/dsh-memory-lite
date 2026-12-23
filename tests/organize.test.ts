@@ -7,7 +7,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -24,7 +24,7 @@ import { UNRESTRICTED_TRUST } from '../src/privacy.js'
 
 const FREE = UNRESTRICTED_TRUST
 const HIDDEN = { restricted: true } as const
-const APPROVE = '写入这些修改'
+const APPROVE = '写入'
 
 interface Card { question: string; detail: string; options: { label: string }[] }
 
@@ -35,11 +35,17 @@ async function harness(privacy: Record<string, unknown> = {}, organize: Record<s
   const engine = new OrganizeEngine(store)
   const deps: MemoryDeps = { config: () => config, store, organize: engine }
   const cards: Card[] = []
+  const asks: number[] = []
   let reply: (card: Card) => unknown = () => ({ selected: [APPROVE] })
   const userQuestions = {
     ask: async (request: any) => {
-      cards.push(request.questions[0])
-      return { answers: [{ id: request.questions[0].id, ...(await reply(request.questions[0])) as object }] }
+      asks.push(request.questions.length)
+      const answers: object[] = []
+      for (const question of request.questions) {
+        cards.push(question)
+        answers.push({ id: question.id, ...(await reply(question)) as object })
+      }
+      return { answers }
     },
   }
   let definition: any
@@ -49,7 +55,7 @@ async function harness(privacy: Record<string, unknown> = {}, organize: Record<s
   applyOrganizeMemoryTool(ctx, deps, () => engine)
   const exec = { agent: { session: { id: 'session-organize', header: {} } }, signal: new AbortController().signal }
   return {
-    root, store, engine, deps, cards, definition,
+    root, store, engine, deps, cards, asks, definition,
     setReply: (fn: typeof reply) => { reply = fn },
     setPrivacy: (next: Record<string, unknown>) => { config = resolveConfig({ root, privacy: next, organize }) },
     run: async (args: Record<string, unknown>, e: unknown = exec): Promise<string> => (await definition.execute(args, e)).text,
@@ -429,7 +435,7 @@ test('a damaged backup blocks the whole item instead of restoring half of it', a
     await h.engine.propose({ batch, kind: 'merge', paths: ['dev/x.md', 'dev/y.md'], target: 'dev/x.md', content: '- both', changes: [{ type: 'duplicate', note: 'n' }] }, FREE)
     await h.engine.apply(batch, [1], FREE)
     const organized = await snapshot(h)
-    await writeFile(join(h.root, '.organize', batch, 'before', 'dev', 'y.md'), 'damaged')
+    await writeFile(join(h.root, '.organize', batch, 'before', '1', 'dev', 'y.md'), 'damaged')
     const { items } = await h.engine.rollback(batch, FREE)
     assert.match(items[0]!.reason!, /backup of dev\/y\.md is missing or damaged/)
     assert.deepEqual(await snapshot(h), organized)
@@ -570,15 +576,15 @@ test('apply shows a card built from the drafts and writes only on the approve op
   try {
     const batch = await drafted(h)
     const before = await snapshot(h)
-    for (const answer of [{ selected: ['取消'] }, { selected: [] }, { selected: [], custom: '先等等' }, { selected: [APPROVE], custom: '但别删第一条' }]) {
+    for (const answer of [{ selected: ['跳过'] }, { selected: [] }, { selected: [], custom: '先等等' }, { selected: [APPROVE], custom: '但别删第一条' }]) {
       h.setReply(() => answer)
       const text = await h.run({ action: 'apply', batch, items: [1] })
-      assert.match(text, /did not confirm; nothing was changed/)
+      assert.match(text, /^Nothing was written/)
       if (answer.custom !== undefined) assert.ok(text.includes(answer.custom))
       assert.deepEqual(await snapshot(h), before)
     }
     const card = h.cards[0]!
-    assert.match(card.detail, /infra\/a\.md/)
+    assert.match(card.question, /重写 `infra\/a\.md`（第 1 项/)
     assert.match(card.detail, /过时：服务已下线（依据：列表里没有它）/)
     assert.match(card.detail, /写入后的全文：`.*\/proposed\/1\.md`/)
     assert.match(card.detail, /目录摘要改为：only beta/)
@@ -588,6 +594,53 @@ test('apply shows a card built from the drafts and writes only on the approve op
     assert.match(await h.run({ action: 'apply', batch, items: [1] }), /item 1 rewrite infra\/a\.md: applied/)
     h.setReply(() => ({ selected: ['回滚'] }))
     assert.match(await h.run({ action: 'rollback' }), /rolled-back/)
+    assert.deepEqual(await snapshot(h), before)
+  } finally { await h.done() }
+})
+
+test('each proposal gets its own card; approved ones apply, commented and skipped ones stay drafts', async () => {
+  const h = await harness()
+  try {
+    for (const name of ['a', 'b', 'c']) await add(h, `infra/${name}.md`, `keep ${name}\ndrop ${name}`)
+    const before = await snapshot(h)
+    const batch = /^Batch: (\S+)/.exec(await h.run({ action: 'scan', scope: 'all' }))![1]!
+    const propose = (path: string, content: string) => h.run({ action: 'propose', batch, kind: 'rewrite', paths: [path], content, summary: 'keep', changes: [{ type: 'verbose', note: 'n' }] })
+    for (const name of ['a', 'b', 'c']) await propose(`infra/${name}.md`, `- keep ${name}`)
+    h.setReply(card => card.question.includes('a.md') ? { selected: [APPROVE] } : card.question.includes('b.md') ? { selected: [], custom: '保留 drop b' } : { selected: ['跳过'] })
+    const text = await h.run({ action: 'apply', batch, items: [1, 2, 3] })
+    assert.deepEqual(h.asks, [3], 'one request, one card per item')
+    assert.match(text, /item 1 rewrite infra\/a\.md: applied/)
+    assert.match(text, /commented[^\n]*\n- item 2 rewrite infra\/b\.md: 保留 drop b\n/)
+    assert.match(text, /Skipped by the user[^\n]*\n- item 3 rewrite infra\/c\.md/)
+    assert.equal(await body(h, 'infra/b.md'), before.files['infra/b.md'])
+
+    // Revise the commented one in the same batch, plus a second pass over an already written file.
+    await assert.rejects(h.run({ action: 'apply', batch, items: [1] }), /already applied/)
+    await propose('infra/b.md', '- keep b, and drop b')
+    await propose('infra/a.md', '- keep a, better')
+    h.setReply(() => ({ selected: [APPROVE] }))
+    await h.run({ action: 'apply', batch, items: [4, 5] })
+    assert.match(await body(h, 'infra/a.md'), /keep a, better/)
+
+    // One rollback undoes every pass, including both writes to the same file.
+    h.setReply(() => ({ selected: ['回滚'] }))
+    await h.run({ action: 'rollback', batch })
+    assert.deepEqual(await snapshot(h), before)
+    await assert.rejects(h.run({ action: 'apply', batch, items: [3] }), /was rolled back/)
+  } finally { await h.done() }
+})
+
+test('batches written by 2.4.0 can still be rolled back', async () => {
+  const h = await harness()
+  try {
+    await add(h, 'infra/a.md', 'alpha\nbeta')
+    const before = await snapshot(h)
+    const { batch } = await h.engine.scan('all', 's', FREE)
+    await h.engine.propose(rewrite(batch, 'infra/a.md', '- alpha'), FREE)
+    await h.engine.apply(batch, [1], FREE)
+    const dir = join(h.root, '.organize', batch, 'before')
+    await rename(join(dir, '1', 'infra'), join(dir, 'infra'))
+    await h.engine.rollback(batch, FREE)
     assert.deepEqual(await snapshot(h), before)
   } finally { await h.done() }
 })

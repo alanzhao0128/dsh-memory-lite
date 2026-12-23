@@ -138,7 +138,7 @@ Memories pile up and go stale. Organizing is always started by you:
 
 1. **Settings → memory-lite → 记忆库 → 整理记忆** opens a new session with a prefilled prompt; pick a model and send. Asking for it in any session works too.
 2. The model calls `organize_memory`: `scan` finds files that are large, repeat lines, carry unsettled markers (TODO, …), or have catalog problems (at most 10 by default; or everything, one topic, or one file). It then reads, checks, and stores one draft per `propose`. Memory files are untouched so far.
-3. You choose items in the conversation, and the plugin shows a confirmation card with the changes, the evidence, and the **key literals that would disappear** (URLs, paths, versions, dates; compared by code), plus the path of each full draft. Only your approval writes.
+3. You choose items in the conversation, and the plugin shows **one confirmation card per proposal** with the changes, the evidence, and the **key literals that would disappear** (URLs, paths, versions, dates; compared by code), plus the path of the full draft. Pick "写入" (write), "跳过" (skip), or type a comment. After the last card only the approved items are written; commented ones go back to the model for revision.
 4. Not happy? Ask to roll back the last organize run.
 
 Guarantees and limits:
@@ -212,6 +212,10 @@ Your memories are not deleted: `~/.agent-memory` is left for you to keep or remo
 - `privatePaths` now also blocks extraction merge/update into public files; `restrictedPaths` supports mid-path `/**/` and `**` globs.
 
 ## Changelog
+
+### v2.4.1 (2026-12-23)
+- **Organize memories: one confirmation card per proposal**. Write, skip, or comment on each one; comments go back to the model with their item id.
+- **A batch can be applied in several passes**: drafts that were not written stay available and can be revised in the same batch; a rollback undoes every pass. Batches written by 2.4.0 remain supported.
 
 ### v2.4.0 (2026-12-23)
 - **Organize memories**: new `organize_memory` tool (`scan` / `propose` / `apply` / `rollback`) and a "整理记忆" button in the Memory Vault. Drafting and writing are separate; the plugin itself asks for confirmation before writing or rolling back; batch backups, revision checks, lost-literal comparison, per-item rollback.
