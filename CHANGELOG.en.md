@@ -2,6 +2,10 @@
 
 English | [简体中文](CHANGELOG.md)
 
+## v2.4.3 (2026-12-28)
+- **DSH 0.4 compatibility**: Changed the `timer` service key in `inject` to `std:timer` (the `ctx.timeout()` helpers still work), updated `engines.dsh` to `^0.4.0-rc.1`, and removed the removed client dependency declaration `@deepseek-ai/dsh-client-runtime`. Fixes the plugin never activating on DSH 0.4, which made the L0 catalog injection and all memory tools disappear.
+- **Status tooltip**: the no-runs-yet incremental extractor now reads “等待提取” in Chinese and `ready to extract` in English, instead of the old wording that sounded like an error.
+
 ## v2.4.2 (2026-12-23)
 - **Docs**: rewrote both READMEs, replaced the UI screenshots, corrected outdated defaults and leftover peer notes, and moved the changelog into its own file. No functional changes.
 

@@ -39,7 +39,7 @@ import { memoryVaultRpcHandlers } from './rpc/memory-vault.js'
 export const name = 'dsh-memory-lite'
 
 /** Services this plugin requires to activate; `connection` is injected optionally below. */
-export const inject = ['tools', 'agents', 'llm', 'timer']
+export const inject = ['tools', 'agents', 'llm', 'std:timer']
 
 export { Config }
 

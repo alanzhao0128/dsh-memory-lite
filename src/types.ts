@@ -43,7 +43,7 @@ export interface TrustContext {
  * Pre-0.2.3 `memory-catalog` and 0.2.3–0.3.0 `{ kind: 'plugin', plugin: 'dsh-memory-lite' }`
  * remain recognized on read.
  */
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'plugin:dsh-memory-lite': {
       kind: 'plugin:dsh-memory-lite'

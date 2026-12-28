@@ -28,7 +28,7 @@ dsh plugin --profile web add @alanzhao/dsh-memory-lite   # 换成你自己的 pr
 2. **设置 → memory-lite** 能打开
 3. 对模型说「记住：我用 pnpm 作为包管理器」，`~/.agent-memory/memories/preferences/` 下会多出一个文件
 
-需要 Node ≥ 22、dsh ≥ 0.1.5，已在 dsh 0.3.0-rc.4 桌面版上使用。「整理记忆」需要较新的 dsh，旧版没有所需接口时会自动隐藏，其他功能不受影响。
+需要 Node ≥ 22、dsh 0.4.x（≥ 0.4.0-rc.1），已在 dsh 0.4.0-rc.1 桌面版上使用。「整理记忆」在缺少所需接口的旧版 dsh 上会自动隐藏，其他功能不受影响。
 
 ## 日常使用
 

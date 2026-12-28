@@ -104,6 +104,24 @@ test('client.js declares universal services in inject (dual-track compatibility)
   assert.deepEqual(inject, ['connection', 'slots'], 'inject declares only universal services without hardcoding settingsScope or configForms')
 })
 
+test('status tooltip says waiting to extract in Chinese and English', () => {
+  const { factory } = loadClient()
+  const plugin = factory(fakeRequire) as {
+    __test?: {
+      tooltipOf: (down: boolean, snap: unknown, lang?: string) => string
+      langFromLocale: (locale: unknown) => string
+    }
+  }
+  const { tooltipOf, langFromLocale } = plugin.__test!
+  const waiting = { status: 'ok', mode: 'incremental', last: null }
+  assert.equal(tooltipOf(false, waiting, 'zh'), 'memory-lite: 正常（等待提取）')
+  assert.equal(tooltipOf(false, waiting, 'en'), 'memory-lite: ready to extract')
+  assert.ok(!tooltipOf(false, waiting, 'zh').includes('尚无运行'))
+  assert.equal(langFromLocale({ getLocale: () => ({ active: 'zh-CN' }) }), 'zh')
+  assert.equal(langFromLocale({ getLocale: () => ({ active: 'en-US' }) }), 'en')
+  assert.equal(langFromLocale(undefined), 'zh')
+})
+
 test('client.js binds settingsScope in dsh <= 0.1.5 environments', () => {
   const { factory } = loadClient()
   const plugin = factory(fakeRequire) as { apply: (ctx: unknown) => void }

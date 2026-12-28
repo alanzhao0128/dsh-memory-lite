@@ -233,7 +233,7 @@ test('extractOnce records a parse-error audit but keeps the checkpoint for retry
   }
 })
 
-test('session/event window trigger fires extraction through the plugin listener (timer inject)', async () => {
+test('session/event window trigger fires extraction through the plugin listener (std:timer inject)', async () => {
   await access(PLUGIN_ENTRY, constants.F_OK)
   const tmp = await mkdtemp(join(tmpdir(), 'dsh-extract-mem-'))
   const ctx = await bootCtx(tmp)
@@ -254,7 +254,7 @@ test('session/event window trigger fires extraction through the plugin listener 
     }
     // Replay the events through the session/event firehose: the plugin listener
     // must bump pending and schedule an extraction on the 20th (which exercises
-    // resetIdle -> ctx.timeout, i.e. the 'timer' inject that was previously missing).
+    // resetIdle -> ctx.timeout, i.e. the 'std:timer' inject that was previously missing).
     for (let i = 0; i < 20; i++) ctx.emit('session/event', session, events[i])
     await new Promise((resolve) => setTimeout(resolve, 300))
     const checkpointText = await readFile(join(tmp, 'sessions', 'session-listener-test.json'), 'utf8')

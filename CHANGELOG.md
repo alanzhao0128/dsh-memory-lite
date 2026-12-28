@@ -2,6 +2,10 @@
 
 [English](CHANGELOG.en.md) | 简体中文
 
+## v2.4.3（2026-12-28）
+- **兼容 DSH 0.4**：`inject` 中的 `timer` 服务键改为 `std:timer`（`ctx.timeout()` helper 仍可用），`engines.dsh` 更新为 `^0.4.0-rc.1`，并移除已不存在的客户端依赖声明 `@deepseek-ai/dsh-client-runtime`。修复在 DSH 0.4 下插件无法激活、L0 目录注入与全部记忆工具消失的问题。
+- **状态提示**：从未运行过的增量提取由「尚无运行」改为「等待提取」，英文界面显示 `ready to extract`，避免被误读为异常或没有运行。
+
 ## v2.4.2（2026-12-23）
 - **文档**：重写中英文 README，更新全部界面截图，改正过时的默认值和 peer 说明；变更历史移到独立的 CHANGELOG 文件。功能没有变化。
 

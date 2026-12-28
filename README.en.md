@@ -30,7 +30,7 @@ Check three things:
 2. **Settings → memory-lite** opens
 3. Tell the model "remember that I use pnpm"; a file appears under `~/.agent-memory/memories/preferences/`
 
-Requires Node ≥ 22 and dsh ≥ 0.1.5; in use on dsh 0.3.0-rc.4 (Desktop). Organizing needs a recent dsh. On older versions without the required interfaces it stays hidden and everything else works.
+Requires Node ≥ 22 and dsh 0.4.x (≥ 0.4.0-rc.1); in use on dsh 0.4.0-rc.1 (Desktop). Organizing stays hidden on older dsh versions without the required interfaces; everything else works.
 
 ## Everyday use
 
