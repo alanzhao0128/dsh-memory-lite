@@ -53,6 +53,29 @@ test('create writes a new file when none exists', async () => {
   }
 })
 
+test('create recovers the topic when the model puts a file path in it', async () => {
+  const { store, root } = await makeStore()
+  try {
+    const cases = [
+      ['g7/pv01-低功耗.md', 'g7/a.md'],
+      ['private/health/checkup.MD', 'private/health/b.md'],
+      ['private/family.md', 'private/family/c.md'],
+      ['infra.md', 'infra/d.md'],
+    ] as const
+    for (const [topic, expected] of cases) {
+      const title = expected.slice(expected.lastIndexOf('/') + 1)
+      const path = await applyDecision(store, { kind: 'create', topic, title, content: 'x' })
+      assert.equal(path, expected, topic)
+    }
+    await assert.rejects(
+      applyDecision(store, { kind: 'create', topic: 'a/b/c.md', title: 'e', content: 'x' }),
+      /topic must be/,
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('create strips a trailing .md from the title (no double extension)', async () => {
   const { store, root } = await makeStore()
   try {

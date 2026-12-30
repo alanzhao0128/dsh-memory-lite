@@ -2,6 +2,9 @@
 
 [English](CHANGELOG.en.md) | 简体中文
 
+## v2.4.4（2026-12-30）
+- **修复自动提取写入失败**：提取模型新建记忆时偶尔把文件路径填进 `topic`（如 `g7/foo.md`），此前整轮报 `apply-error`。现在会还原出主题目录，文件名仍由标题生成。
+
 ## v2.4.3（2026-12-28）
 - **兼容 DSH 0.4**：`inject` 中的 `timer` 服务键改为 `std:timer`（`ctx.timeout()` helper 仍可用），`engines.dsh` 更新为 `^0.4.0-rc.1`，并移除已不存在的客户端依赖声明 `@deepseek-ai/dsh-client-runtime`。修复在 DSH 0.4 下插件无法激活、L0 目录注入与全部记忆工具消失的问题。
 - **状态提示**：从未运行过的增量提取由「尚无运行」改为「等待提取」，英文界面显示 `ready to extract`，避免被误读为异常或没有运行。

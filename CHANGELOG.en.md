@@ -2,6 +2,9 @@
 
 English | [简体中文](CHANGELOG.md)
 
+## v2.4.4 (2026-12-30)
+- **Fixed a failed extraction write**: when creating a memory, the extraction model sometimes put a file path into `topic` (e.g. `g7/foo.md`), which failed the whole run with `apply-error`. The topic directory is now recovered; the file name still comes from the title.
+
 ## v2.4.3 (2026-12-28)
 - **DSH 0.4 compatibility**: Changed the `timer` service key in `inject` to `std:timer` (the `ctx.timeout()` helpers still work), updated `engines.dsh` to `^0.4.0-rc.1`, and removed the removed client dependency declaration `@deepseek-ai/dsh-client-runtime`. Fixes the plugin never activating on DSH 0.4, which made the L0 catalog injection and all memory tools disappear.
 - **Status tooltip**: the no-runs-yet incremental extractor now reads “等待提取” in Chinese and `ready to extract` in English, instead of the old wording that sounded like an error.
